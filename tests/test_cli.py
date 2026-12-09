@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
 
-from agent_sandbox.cli import build_parser, main
+from agent_sandbox.cli import _print_stream, build_parser, main
 
 
 def write_script(directory: Path, name: str, source: str) -> Path:
@@ -27,41 +28,43 @@ def test_check_safe_human(tmp_path: Path, capsys) -> None:
     assert captured.err == ""
 
 
-def test_check_dangerous_human(tmp_path: Path, capsys) -> None:
+def test_check_ast_and_bytecode_human(tmp_path: Path, capsys) -> None:
     script = write_script(tmp_path, "bad.py", "eval('1')\n")
     assert main(["check", str(script)]) == 1
-    captured = capsys.readouterr()
-    assert "dangerous-builtin" in captured.err
-    assert "dangerous construct" in captured.err
+    assert "dangerous-builtin" in capsys.readouterr().err
+
+    imported = write_script(tmp_path, "imported.py", "import os\n")
+    assert main(["check", str(imported)]) == 1
+    assert "import-disabled" in capsys.readouterr().err
+
+    allowed = write_script(tmp_path, "allowed.py", "import os\nprint(os.getcwd())\n")
+    assert main(["check", str(allowed), "--allow-import", "os"]) == 0
+    assert "OK" in capsys.readouterr().out
 
 
-def test_check_json_safe(tmp_path: Path, capsys) -> None:
-    script = write_script(tmp_path, "safe.py", "print('safe')\n")
-    assert main(["check", str(script), "--json"]) == 0
+def test_check_json_safe_and_dangerous(tmp_path: Path, capsys) -> None:
+    safe = write_script(tmp_path, "safe.py", "print('safe')\n")
+    assert main(["check", str(safe), "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["safe"] is True
-    assert payload["exit_code"] == 0
     assert payload["violations"] == []
+    assert payload["exit_code"] == 0
 
-
-def test_check_json_dangerous(tmp_path: Path, capsys) -> None:
-    script = write_script(tmp_path, "bad.py", "exec('x = 1')\n")
-    assert main(["check", str(script), "--json"]) == 1
+    bad = write_script(tmp_path, "bad.py", "eval('1')\n")
+    assert main(["check", str(bad), "--json"]) == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload["safe"] is False
-    assert payload["violations"][0]["code"] == "dangerous-builtin"
+    assert payload["violations"][0]["stage"] == "ast"
 
 
 def test_check_missing_file(tmp_path: Path, capsys) -> None:
     assert main(["check", str(tmp_path / "missing.py")]) == 1
     assert "cannot read script" in capsys.readouterr().err
 
-
-def test_check_missing_file_json(tmp_path: Path, capsys) -> None:
     assert main(["check", str(tmp_path / "missing.py"), "--json"]) == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload["safe"] is False
-    assert payload["violations"][0]["code"] == "io-error"
+    assert payload["violations"][0]["stage"] == "io"
     assert payload["exit_code"] == 1
 
 
@@ -72,110 +75,166 @@ def test_check_invalid_utf8(tmp_path: Path, capsys) -> None:
     assert "cannot read script" in capsys.readouterr().err
 
 
-def test_run_safe_human(tmp_path: Path, capsys) -> None:
+def test_run_safe_human_and_json(tmp_path: Path, capsys) -> None:
     script = write_script(tmp_path, "safe.py", "print('hello', end='')\n")
     assert main(["run", str(script)]) == 0
     captured = capsys.readouterr()
     assert captured.out == "hello\n"
-    assert captured.err == ""
+    if sys.platform == "win32":
+        assert "sandbox warning" in captured.err
 
-
-def test_run_safe_json(tmp_path: Path, capsys) -> None:
-    script = write_script(tmp_path, "safe.py", "print('json')\n")
     assert main(["run", str(script), "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["success"] is True
-    assert payload["stdout"] == "json\n"
-    assert payload["policy_violations"] == []
+    assert payload["stdout"] == "hello"
+    assert payload["backend"]
     assert payload["script"] == str(script)
 
 
-def test_run_denied_read_human(tmp_path: Path, capsys) -> None:
-    script = write_script(tmp_path, "read.py", "open('/etc/passwd').read()\n")
-    assert main(["run", str(script)]) == 1
-    captured = capsys.readouterr()
-    assert "SandboxViolationError" in captured.err
-    assert "read access" in captured.err
-
-
-def test_run_denied_json(tmp_path: Path, capsys) -> None:
-    script = write_script(tmp_path, "read.py", "open('/etc/passwd').read()\n")
-    assert main(["run", str(script), "--json"]) == 1
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["success"] is False
-    assert payload["exit_code"] == 1
-    assert payload["policy_violations"]
-
-
-def test_run_static_rejection_json(tmp_path: Path, capsys) -> None:
-    script = write_script(tmp_path, "eval.py", "eval('1 + 1')\n")
-    assert main(["run", str(script), "--json"]) == 1
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["success"] is False
-    assert payload["policy_violations"][0].startswith("static:")
-
-
-def test_run_static_rejection_human_does_not_duplicate_message(tmp_path: Path, capsys) -> None:
-    script = write_script(tmp_path, "eval.py", "eval('1 + 1')\n")
-    assert main(["run", str(script)]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err.count("dangerous-builtin") == 1
+def test_print_stream_empty_and_missing_newline(capsys) -> None:
+    _print_stream("", sys.stdout)
+    _print_stream("x", sys.stdout)
+    assert capsys.readouterr().out == "x\n"
 
 
 def test_run_caught_violation_prints_summary(tmp_path: Path, capsys) -> None:
-    source = "try:\n    open('/etc/passwd')\nexcept PermissionError:\n    print('caught')\n"
-    script = write_script(tmp_path, "caught.py", source)
+    script = write_script(
+        tmp_path,
+        "caught.py",
+        "try:\n    open('/etc/passwd')\nexcept PermissionError:\n    pass\n",
+    )
     assert main(["run", str(script)]) == 1
     captured = capsys.readouterr()
-    assert captured.out == "caught\n"
     assert "sandbox:" in captured.err
-    assert "read access" in captured.err
 
 
-def test_run_with_allowed_paths(tmp_path: Path, capsys) -> None:
-    data = tmp_path / "data.txt"
-    data.write_text("allowed", encoding="utf-8")
-    source = (
-        f"print(open({str(data)!r}, encoding='utf-8').read())\n"
-        f"open({str(tmp_path / 'out.txt')!r}, 'w', encoding='utf-8').write('x')\n"
+def test_run_options_are_forwarded(tmp_path: Path, capsys) -> None:
+    script = write_script(
+        tmp_path,
+        "options.py",
+        "print(open('/workspace/ok.txt').read())\n",
     )
-    script = write_script(tmp_path, "paths.py", source)
+    policy_dir = tmp_path / "virtual"
     assert (
         main(
             [
                 "run",
                 str(script),
                 "--allow-read",
-                str(tmp_path),
+                str(policy_dir),
                 "--allow-write",
-                str(tmp_path),
+                str(policy_dir),
+                "--cpu-seconds",
+                "2",
+                "--max-fds",
+                "32",
+                "--json",
             ]
         )
-        == 0
+        == 1
     )
-    assert capsys.readouterr().out == "allowed\n"
-    assert (tmp_path / "out.txt").read_text(encoding="utf-8") == "x"
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["success"] is False
 
 
-def test_run_missing_file(tmp_path: Path, capsys) -> None:
+def test_check_bytecode_only_and_syntax_branches(tmp_path: Path, capsys, monkeypatch) -> None:
+    script = write_script(tmp_path, "ctypes.py", "import ctypes\n")
+    monkeypatch.setattr("agent_sandbox.cli.check_code", lambda *args, **kwargs: [])
+    assert main(["check", str(script), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["violations"][0]["stage"] == "bytecode"
+
+    syntax = write_script(tmp_path, "syntax.py", "def broken(:\n")
+    monkeypatch.setattr("agent_sandbox.cli.check_code", lambda *args, **kwargs: [])
+    assert main(["check", str(syntax)]) == 1
+    assert "syntax" in capsys.readouterr().err
+
+
+def test_check_bytecode_human(tmp_path: Path, capsys, monkeypatch) -> None:
+    script = write_script(tmp_path, "ctypes.py", "import ctypes\n")
+    monkeypatch.setattr("agent_sandbox.cli.check_code", lambda *args, **kwargs: [])
+    assert main(["check", str(script)]) == 1
+    assert "IMPORT_NAME" in capsys.readouterr().err
+
+
+def test_run_denied_read_human_and_json(tmp_path: Path, capsys) -> None:
+    script = write_script(tmp_path, "read.py", "open('/etc/passwd').read()\n")
+    assert main(["run", str(script)]) == 1
+    captured = capsys.readouterr()
+    assert "read access" in captured.err
+
+    assert main(["run", str(script), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["success"] is False
+    assert payload["policy_violations"]
+    assert payload["exit_code"] == 1
+
+
+def test_run_gate_rejection(tmp_path: Path, capsys) -> None:
+    script = write_script(tmp_path, "eval.py", "eval('1 + 1')\n")
+    assert main(["run", str(script), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["backend"] == "ast-gate"
+    assert payload["policy_violations"][0].startswith("ast:")
+
+
+def test_run_import_gate_and_allowed_import(tmp_path: Path, capsys) -> None:
+    script = write_script(tmp_path, "imported.py", "import os\nprint(os.getcwd())\n")
+    assert main(["run", str(script), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["backend"] == "ast-gate"
+
+    assert main(["run", str(script), "--allow-import", "os", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["success"] is True
+    assert "/" in payload["stdout"]
+
+
+def test_run_missing_and_invalid_file(tmp_path: Path, capsys) -> None:
     assert main(["run", str(tmp_path / "missing.py")]) == 1
     assert "cannot read script" in capsys.readouterr().err
 
-
-def test_run_missing_file_json(tmp_path: Path, capsys) -> None:
     assert main(["run", str(tmp_path / "missing.py"), "--json"]) == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload["success"] is False
     assert "cannot read script" in payload["stderr"]
-    assert payload["exit_code"] == 1
 
-
-def test_run_invalid_utf8(tmp_path: Path, capsys) -> None:
-    script = tmp_path / "bad.py"
-    script.write_bytes(b"\xff\xfe")
-    assert main(["run", str(script)]) == 1
+    bad = tmp_path / "bad.py"
+    bad.write_bytes(b"\xff\xfe")
+    assert main(["run", str(bad)]) == 1
     assert "cannot read script" in capsys.readouterr().err
+
+
+def test_run_resource_options(tmp_path: Path, capsys) -> None:
+    script = write_script(
+        tmp_path,
+        "memory.py",
+        "value = bytearray(512 * 1024 * 1024)\nprint(len(value))\n",
+    )
+    assert (
+        main(
+            [
+                "run",
+                str(script),
+                "--memory-mb",
+                "64",
+                "--timeout",
+                "5",
+                "--json",
+            ]
+        )
+        == 1
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert "MemoryError" in payload["stderr"]
+
+
+def test_run_timeout_option(tmp_path: Path, capsys) -> None:
+    script = write_script(tmp_path, "loop.py", "while True:\n    pass\n")
+    assert main(["run", str(script), "--timeout", "1", "--json"]) == 124
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["exit_code"] == 124
+    assert "timed out" in payload["stderr"]
 
 
 def test_unknown_command_raises() -> None:

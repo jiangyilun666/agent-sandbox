@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-sandbox"
-version = "0.1.0"
-description = "Zero-trust, dependency-free Python execution sandbox for AI agent tools"
+version = "4.0.0"
+description = "Kernel-assisted, memory-only Python execution sandbox for AI agents"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"
 dependencies = []
-keywords = ["agent", "sandbox", "security", "ast", "zero-trust"]
+keywords = ["agent", "sandbox", "seccomp", "namespaces", "zero-trust"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -25,6 +25,7 @@ dev = [
     "pytest>=8",
     "pytest-cov>=5",
     "ruff>=0.6",
+    "mypy>=1.10",
 ]
 
 [project.scripts]
@@ -74,3 +75,17 @@ select = ["E", "F", "W", "I", "B"]
 [tool.ruff.format]
 quote-style = "double"
 indent-style = "space"
+
+[tool.mypy]
+python_version = "3.10"
+files = ["src/agent_sandbox"]
+ignore_missing_imports = true
+check_untyped_defs = true
+no_implicit_optional = true
+warn_unused_configs = true
+warn_redundant_casts = true
+show_error_codes = true
+
+[[tool.mypy.overrides]]
+module = ["ctypes.*", "multiprocessing.*"]
+ignore_missing_imports = true

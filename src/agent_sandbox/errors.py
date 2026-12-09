@@ -1,15 +1,22 @@
-"""Exceptions raised by the sandbox."""
+"""Exceptions and limits shared by the V4 sandbox."""
 
 from __future__ import annotations
 
 
 class SandboxViolationError(PermissionError):
-    """Raised when sandboxed code attempts an action denied by policy.
-
-    Subclassing :class:`PermissionError` keeps the exception familiar to
-    ordinary Python code while making it distinguishable from a genuine
-    filesystem permission problem.
-    """
+    """Raised when sandboxed code attempts an action denied by policy."""
 
 
-__all__ = ["SandboxViolationError"]
+class SandboxLimitError(SandboxViolationError):
+    """Raised when a resource/quota limit is exceeded."""
+
+
+class SandboxBackendError(RuntimeError):
+    """Raised when the isolation backend cannot be started."""
+
+
+__all__ = [
+    "SandboxBackendError",
+    "SandboxLimitError",
+    "SandboxViolationError",
+]

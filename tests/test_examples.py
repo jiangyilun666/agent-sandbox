@@ -22,25 +22,14 @@ def test_safe_example_is_statically_clean() -> None:
     assert check_code((EXAMPLES / "safe_script.py").read_text(encoding="utf-8")) == []
 
 
-def test_safe_example_runs_with_allowed_directory(capsys) -> None:
-    output = EXAMPLES / "sandbox_demo_output.txt"
-    output.unlink(missing_ok=True)
-    code = main(
-        [
-            "run",
-            str(EXAMPLES / "safe_script.py"),
-            "--allow-read",
-            str(EXAMPLES),
-            "--allow-write",
-            str(EXAMPLES),
-        ]
-    )
+def test_safe_example_runs_with_memory_vfs(capsys) -> None:
+    code = main(["run", str(EXAMPLES / "safe_script.py")])
     assert code == 0
     captured = capsys.readouterr()
-    assert "this write is inside the allowed directory" in captured.out
+    assert "this file exists only in the sandbox memory VFS" in captured.out
     assert "safe_script: finished" in captured.out
-    assert output.is_file()
-    output.unlink(missing_ok=True)
+    assert not (ROOT / "v4_demo_output.txt").exists()
+    assert not (Path("/workspace/v4_demo_output.txt")).exists()
 
 
 def test_dangerous_read_example_is_blocked(capsys) -> None:
@@ -60,7 +49,7 @@ def test_dangerous_eval_example_is_blocked(capsys) -> None:
     assert code == 1
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "Static sandbox check failed" in captured.err
+    assert "Gate rejected" in captured.err
 
 
 def test_python_dash_m_entrypoint() -> None:

@@ -1,10 +1,8 @@
-"""Static, AST-based rejection of the most common sandbox escapes.
+"""AST layer of the V4 dual-layer code gate.
 
-The interceptor is deliberately boring: it never imports the target code and
-never evaluates it.  It walks the syntax tree and rejects dangerous builtins,
-dangerous dunder attributes and ``getattr``/``setattr``/``delattr`` calls whose
-attribute name is a dangerous literal.  Runtime guards cover dynamic attribute
-names.
+The AST pass runs before compilation and rejects dangerous builtins, dangerous
+attributes and any import that is not explicitly enabled by the policy.
+The bytecode pass in :mod:`agent_sandbox.bytecode` is the second gate.
 """
 
 from __future__ import annotations
@@ -15,10 +13,6 @@ from typing import Iterable
 
 DANGEROUS_BUILTINS = frozenset({"eval", "exec", "compile", "__import__"})
 
-# Attributes that are commonly used to climb from an arbitrary Python object to
-# the interpreter internals.  The list is intentionally broader than the three
-# examples in the design document: every entry has a known escape or
-# introspection use.
 DANGEROUS_ATTRIBUTES = frozenset(
     {
         "__base__",
@@ -48,6 +42,7 @@ DANGEROUS_ATTRIBUTES = frozenset(
         "__wrapped__",
         "_builtins",
         "_current_frames",
+        "_ctypes",
         "_dataclasses",
         "_execvpe",
         "_fork_exec",
@@ -64,14 +59,26 @@ DANGEROUS_ATTRIBUTES = frozenset(
         "_types",
         "_warnings",
         "_winapi",
+        "CFUNCTYPE",
+        "CDLL",
+        "LibraryLoader",
+        "OleDLL",
+        "POINTER",
+        "PyDLL",
+        "WinDLL",
+        "WINFUNCTYPE",
         "ag_code",
         "ag_frame",
         "bltns",
         "builtins",
+        "cdata",
+        "cdll",
         "codecs",
         "copyreg",
         "cr_code",
         "cr_frame",
+        "dlopen",
+        "dlsym",
         "environ",
         "environb",
         "f_back",
@@ -89,6 +96,7 @@ DANGEROUS_ATTRIBUTES = frozenset(
         "msvcrt",
         "operator",
         "putenv",
+        "pythonapi",
         "signal",
         "sys",
         "tb_frame",
@@ -97,14 +105,13 @@ DANGEROUS_ATTRIBUTES = frozenset(
         "types",
         "unsetenv",
         "warnings",
+        "windll",
     }
 )
 
 DANGEROUS_NAMES = DANGEROUS_ATTRIBUTES
 
-# Modules that are unsafe regardless of any runtime capability flag.  Modules
-# such as ``os``, ``io``, ``socket``, ``subprocess`` and ``pathlib`` are not in
-# this set: the runtime gives them guarded replacements.
+# Import roots that are denied even when a caller explicitly asks for them.
 DANGEROUS_MODULES = frozenset(
     {
         "_ctypes",
@@ -151,15 +158,15 @@ _ATTRIBUTE_BUILTINS = frozenset({"getattr", "setattr", "delattr"})
 
 
 def is_dangerous_attribute(name: object) -> bool:
-    """Return whether *name* is on the deny-list for attribute access."""
-
     return isinstance(name, str) and name in DANGEROUS_NAMES
+
+
+def _allowed_roots(allowed_imports: Iterable[str]) -> frozenset[str]:
+    return frozenset(str(name).split(".", 1)[0] for name in allowed_imports)
 
 
 @dataclass(frozen=True)
 class StaticViolation:
-    """One problem found by the static checker."""
-
     line: int
     column: int
     code: str
@@ -177,8 +184,9 @@ class StaticViolation:
         return f"{self.line}:{self.column}: [{self.code}] {self.message}"
 
 
-class _ViolationVisitor(ast.NodeVisitor):
-    def __init__(self) -> None:
+class _Visitor(ast.NodeVisitor):
+    def __init__(self, allowed_imports: frozenset[str]) -> None:
+        self.allowed_imports = allowed_imports
         self.violations: list[StaticViolation] = []
 
     def _add(self, node: ast.AST, code: str, message: str) -> None:
@@ -191,19 +199,22 @@ class _ViolationVisitor(ast.NodeVisitor):
             )
         )
 
+    def _check_import_root(self, node: ast.AST, module: str) -> None:
+        root = module.split(".", 1)[0]
+        if root in DANGEROUS_MODULES:
+            self._add(node, "dangerous-import", f"import of forbidden module {module!r}")
+        elif root not in self.allowed_imports:
+            self._add(
+                node,
+                "import-disabled",
+                f"imports are disabled for {module!r}; add it to allowed_imports explicitly",
+            )
+
     def visit_Name(self, node: ast.Name) -> None:
         if node.id in DANGEROUS_BUILTINS:
-            self._add(
-                node,
-                "dangerous-builtin",
-                f"use of forbidden builtin {node.id!r}",
-            )
+            self._add(node, "dangerous-builtin", f"use of forbidden builtin {node.id!r}")
         elif node.id == "__builtins__":
-            self._add(
-                node,
-                "dangerous-name",
-                "access to '__builtins__' is forbidden",
-            )
+            self._add(node, "dangerous-name", "access to '__builtins__' is forbidden")
         self.generic_visit(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
@@ -217,36 +228,18 @@ class _ViolationVisitor(ast.NodeVisitor):
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
-            root = alias.name.split(".", 1)[0]
-            if root in DANGEROUS_MODULES:
-                self._add(
-                    node,
-                    "dangerous-import",
-                    f"import of forbidden module {alias.name!r}",
-                )
+            self._check_import_root(node, alias.name)
         self.generic_visit(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if node.level:
-            self._add(
-                node,
-                "dangerous-import",
-                "relative imports are forbidden in the sandbox",
-            )
-        module_root = (node.module or "").split(".", 1)[0]
-        if module_root in DANGEROUS_MODULES:
-            self._add(
-                node,
-                "dangerous-import",
-                f"import from forbidden module {node.module!r}",
-            )
+            self._add(node, "dangerous-import", "relative imports are forbidden")
+            return
+        module = node.module or ""
+        self._check_import_root(node, module)
         for alias in node.names:
             if alias.name == "*":
-                self._add(
-                    node,
-                    "dangerous-import",
-                    "star imports are forbidden in the sandbox",
-                )
+                self._add(node, "dangerous-import", "star imports are forbidden")
             elif is_dangerous_attribute(alias.name):
                 self._add(
                     node,
@@ -268,8 +261,6 @@ class _ViolationVisitor(ast.NodeVisitor):
 
 
 def _literal_attribute(node: ast.Call) -> str | None:
-    """Return the literal attribute name passed as the second argument."""
-
     if len(node.args) < 2:
         return None
     candidate = node.args[1]
@@ -285,13 +276,12 @@ def _literal_attribute(node: ast.Call) -> str | None:
     return None
 
 
-def check_code(code: str | bytes, filename: str = "<sandbox>") -> list[StaticViolation]:
-    """Parse *code* and return every static policy violation.
-
-    A syntax error is reported as a violation rather than raised so that the
-    CLI can produce a stable JSON representation.
-    """
-
+def check_code(
+    code: str | bytes,
+    filename: str = "<sandbox>",
+    *,
+    allowed_imports: Iterable[str] = (),
+) -> list[StaticViolation]:
     if isinstance(code, bytes):
         try:
             code = code.decode("utf-8")
@@ -313,7 +303,7 @@ def check_code(code: str | bytes, filename: str = "<sandbox>") -> list[StaticVio
         return [
             StaticViolation(
                 line=exc.lineno or 1,
-                column=(exc.offset or 1),
+                column=exc.offset or 1,
                 code="syntax-error",
                 message=f"SyntaxError: {exc.msg}",
             )
@@ -328,31 +318,35 @@ def check_code(code: str | bytes, filename: str = "<sandbox>") -> list[StaticVio
             )
         ]
 
-    visitor = _ViolationVisitor()
+    visitor = _Visitor(_allowed_roots(allowed_imports))
     visitor.visit(tree)
     return visitor.violations
 
 
-def check_source(code: str | bytes, filename: str = "<sandbox>") -> list[StaticViolation]:
-    """Alias for :func:`check_code`, kept as a descriptive public API."""
-
-    return check_code(code, filename=filename)
+def check_source(
+    code: str | bytes,
+    filename: str = "<sandbox>",
+    *,
+    allowed_imports: Iterable[str] = (),
+) -> list[StaticViolation]:
+    return check_code(code, filename=filename, allowed_imports=allowed_imports)
 
 
 def violations_to_strings(violations: Iterable[StaticViolation]) -> list[str]:
-    """Render static violations into the runtime's string violation list."""
-
-    return [f"static:{violation}" for violation in violations]
+    return [f"ast:{violation}" for violation in violations]
 
 
 class StaticInterceptor:
-    """Small object-oriented facade over :func:`check_code`."""
+    def check(
+        self,
+        code: str | bytes,
+        filename: str = "<sandbox>",
+        *,
+        allowed_imports: Iterable[str] = (),
+    ) -> list[StaticViolation]:
+        return check_code(code, filename=filename, allowed_imports=allowed_imports)
 
-    def check(self, code: str | bytes, filename: str = "<sandbox>") -> list[StaticViolation]:
-        return check_code(code, filename=filename)
 
-
-# Short aliases make the module pleasant to use from a REPL and from tests.
 check = check_code
 Interceptor = StaticInterceptor
 

@@ -1,8 +1,11 @@
-"""Public package facade for agent-sandbox."""
+"""agent-sandbox V4: kernel-assisted, memory-only agent execution sandbox."""
 
 from __future__ import annotations
 
-from .errors import SandboxViolationError
+from .audit import AuditGuard
+from .backend import run_isolated
+from .bytecode import BytecodeViolation, check_bytecode, scan_code
+from .errors import SandboxBackendError, SandboxLimitError, SandboxViolationError
 from .interceptor import (
     DANGEROUS_ATTRIBUTES,
     DANGEROUS_BUILTINS,
@@ -12,28 +15,35 @@ from .interceptor import (
     check_code,
     check_source,
 )
+from .memfs import MemoryFile, MemoryFileSystem, VirtualFileSystem
 from .policy import SandboxPolicy
-from .runtime import ExecutionResult, SandboxExecutor, run
-from .vfs import VFS, SafeOpen, SandboxedOpen, VirtualFileSystem
+from .result import ExecutionResult
+from .runtime import SandboxExecutor, run
 
-__version__ = "0.1.0"
+__version__ = "4.0.0"
 
 __all__ = [
+    "AuditGuard",
+    "BytecodeViolation",
     "DANGEROUS_ATTRIBUTES",
     "DANGEROUS_BUILTINS",
     "DANGEROUS_MODULES",
     "ExecutionResult",
-    "SafeOpen",
+    "MemoryFile",
+    "MemoryFileSystem",
+    "SandboxBackendError",
     "SandboxExecutor",
+    "SandboxLimitError",
     "SandboxPolicy",
     "SandboxViolationError",
-    "SandboxedOpen",
     "StaticViolation",
-    "VFS",
     "VirtualFileSystem",
     "__version__",
     "check",
+    "check_bytecode",
     "check_code",
     "check_source",
     "run",
+    "run_isolated",
+    "scan_code",
 ]
