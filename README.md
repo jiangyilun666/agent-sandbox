@@ -2,6 +2,16 @@
 
 **V5.0.1 — policy enforcement and evidence production, not kernel isolation.**
 
+> **This is NOT a VM, NOT gVisor, and NOT a kernel-level isolation boundary.**
+
+## Non-goals
+
+- **Not a VM, container runtime, or gVisor/Firecracker replacement.**
+- **Not a kernel-level syscall filter.** There is no seccomp/BPF enforcement.
+- **Not a defense against malicious native extensions** or host-kernel bugs.
+- **Not a credential store or network proxy.** It masks credentials and records
+  policy decisions; it does not manage secrets or route traffic.
+
 > ## ⚠️ Read this first
 >
 > **This module is NOT a kernel-level isolation boundary and does not replace a
