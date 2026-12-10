@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-sandbox"
-version = "5.0.0"
+version = "5.0.1"
 description = "Logical policy enforcement and attestation engine for AI agent code"
 readme = "README.md"
 license = { text = "MIT" }

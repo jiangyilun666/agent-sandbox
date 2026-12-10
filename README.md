@@ -1,6 +1,6 @@
 # Agent Logical Sandbox & Policy Attestation Engine
 
-**V5.0.0 — policy enforcement and evidence production, not kernel isolation.**
+**V5.0.1 — policy enforcement and evidence production, not kernel isolation.**
 
 > ## ⚠️ Read this first
 >
