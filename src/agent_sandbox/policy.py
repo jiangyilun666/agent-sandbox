@@ -93,6 +93,22 @@ def _normalise_files(
     return result
 
 
+def _receipt_number(value: float) -> Union[int, str]:
+    """Render a policy number for the receipt's RFC 8785-narrow JSON.
+
+    A receipt is canonical JSON: agent-deal re-canonicalizes it to verify the
+    Ed25519 signature, and that encoder rejects every float, so the summary may
+    not carry one.  Integral values become ``int``; fractional values keep full
+    precision as ``repr`` text (``0.01`` -> ``"0.01"``) so no rounding creeps
+    into ``policy_sha256``.
+    """
+
+    number = float(value)
+    if number.is_integer():
+        return int(number)
+    return repr(number)
+
+
 @dataclass
 class SandboxPolicy:
     """Capabilities and quotas for one isolated execution.
@@ -167,7 +183,7 @@ class SandboxPolicy:
             "memory_limit_mb": self.memory_limit_mb,
             "cpu_time_seconds": self.cpu_time_seconds,
             "max_file_descriptors": self.max_file_descriptors,
-            "timeout_seconds": self.timeout_seconds,
+            "timeout_seconds": _receipt_number(self.timeout_seconds),
             "max_output_bytes": self.max_output_bytes,
             "initial_file_count": len(self.initial_files),
         }

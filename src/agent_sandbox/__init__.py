@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from .attestation import generate_attestation
+from .attestation import (
+    ENVELOPE_SCHEMA,
+    did_key,
+    generate_attestation,
+    public_key_from_seed,
+    sign_attestation,
+)
 from .audit import AuditGuard
 from .backend import run_isolated
 from .bytecode import BytecodeViolation, check_bytecode, scan_code
@@ -27,7 +33,7 @@ from .policy import HOST_SYSCALL_DENYLIST, SandboxPolicy
 from .result import ExecutionResult
 from .runtime import SandboxExecutor, run
 
-__version__ = "5.0.0"
+__version__ = "5.0.1"
 
 __all__ = [
     "AuditGuard",
@@ -36,6 +42,7 @@ __all__ = [
     "DANGEROUS_BUILTINS",
     "DANGEROUS_MODULES",
     "CredentialVault",
+    "ENVELOPE_SCHEMA",
     "ExecutionResult",
     "HOST_SYSCALL_DENYLIST",
     "MemoryFile",
@@ -53,8 +60,11 @@ __all__ = [
     "check_bytecode",
     "check_code",
     "check_source",
+    "did_key",
     "generate_attestation",
+    "public_key_from_seed",
     "run",
     "run_isolated",
     "scan_code",
+    "sign_attestation",
 ]
