@@ -474,6 +474,8 @@ def test_stdio_worker_degraded_error_is_concise(monkeypatch) -> None:
 def test_linux_namespace_failure_authorized_degrades(monkeypatch) -> None:
     monkeypatch.setattr("agent_sandbox.worker.sys.platform", "linux")
     monkeypatch.setattr("agent_sandbox.worker.unshare_namespaces", lambda **kwargs: False)
+    monkeypatch.setattr("agent_sandbox.worker.set_process_group", lambda warnings: True)
+    monkeypatch.setattr("agent_sandbox.worker.apply_rlimits", lambda policy, warnings: None)
     monkeypatch.setattr(
         "agent_sandbox.worker._execute",
         lambda source, policy, filename, backend, warnings, **kwargs: {
