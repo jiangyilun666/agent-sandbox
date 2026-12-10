@@ -1,4 +1,4 @@
-"""Public result model for V4 executions."""
+"""Public result model for V5 logical-sandbox executions."""
 
 from __future__ import annotations
 
@@ -14,6 +14,9 @@ class ExecutionResult:
     exit_code: int = 0
     backend: str = "unknown"
     warnings: list[str] = field(default_factory=list)
+    degraded: bool = False
+    audit_events: list[str] = field(default_factory=list)
+    credentials_masked: int = 0
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -24,6 +27,9 @@ class ExecutionResult:
             "exit_code": self.exit_code,
             "backend": self.backend,
             "warnings": list(self.warnings),
+            "degraded": self.degraded,
+            "audit_events": list(self.audit_events),
+            "credentials_masked": self.credentials_masked,
         }
 
 

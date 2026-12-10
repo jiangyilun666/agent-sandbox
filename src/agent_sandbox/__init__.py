@@ -1,11 +1,18 @@
-"""agent-sandbox V4: kernel-assisted, memory-only agent execution sandbox."""
+"""agent-sandbox V5: logical policy enforcement and attestation engine."""
 
 from __future__ import annotations
 
+from .attestation import generate_attestation
 from .audit import AuditGuard
 from .backend import run_isolated
 from .bytecode import BytecodeViolation, check_bytecode, scan_code
-from .errors import SandboxBackendError, SandboxLimitError, SandboxViolationError
+from .credentials import CredentialVault
+from .errors import (
+    SandboxBackendError,
+    SandboxDegradedError,
+    SandboxLimitError,
+    SandboxViolationError,
+)
 from .interceptor import (
     DANGEROUS_ATTRIBUTES,
     DANGEROUS_BUILTINS,
@@ -16,11 +23,11 @@ from .interceptor import (
     check_source,
 )
 from .memfs import MemoryFile, MemoryFileSystem, VirtualFileSystem
-from .policy import SandboxPolicy
+from .policy import HOST_SYSCALL_DENYLIST, SandboxPolicy
 from .result import ExecutionResult
 from .runtime import SandboxExecutor, run
 
-__version__ = "4.0.0"
+__version__ = "5.0.0"
 
 __all__ = [
     "AuditGuard",
@@ -28,10 +35,13 @@ __all__ = [
     "DANGEROUS_ATTRIBUTES",
     "DANGEROUS_BUILTINS",
     "DANGEROUS_MODULES",
+    "CredentialVault",
     "ExecutionResult",
+    "HOST_SYSCALL_DENYLIST",
     "MemoryFile",
     "MemoryFileSystem",
     "SandboxBackendError",
+    "SandboxDegradedError",
     "SandboxExecutor",
     "SandboxLimitError",
     "SandboxPolicy",
@@ -43,6 +53,7 @@ __all__ = [
     "check_bytecode",
     "check_code",
     "check_source",
+    "generate_attestation",
     "run",
     "run_isolated",
     "scan_code",

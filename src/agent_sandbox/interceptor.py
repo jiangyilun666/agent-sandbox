@@ -1,4 +1,4 @@
-"""AST layer of the V4 dual-layer code gate.
+"""AST layer of the V5 dual-layer code gate.
 
 The AST pass runs before compilation and rejects dangerous builtins, dangerous
 attributes and any import that is not explicitly enabled by the policy.

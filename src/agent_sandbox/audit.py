@@ -1,15 +1,16 @@
-"""Python audit-hook guard for C-extension and process escape attempts."""
+"""Observation-only Python audit hook for the V5 logical sandbox.
+
+The hook records security-relevant CPython audit events for the attestation
+receipt.  It is deliberately **not** treated as an isolation boundary: an
+attacker-controlled native extension can avoid or disable Python-level hooks.
+Enforcement lives in the AST/bytecode gates, import policy and virtual FS.
+"""
 
 from __future__ import annotations
 
 import sys
-from contextlib import contextmanager
-from typing import Iterator
 
-from .errors import SandboxViolationError
-from .interceptor import DANGEROUS_MODULES
-
-_BLOCKED_EVENTS = frozenset(
+_WATCHED_EVENTS = frozenset(
     {
         "os.chdir",
         "os.chroot",
@@ -26,61 +27,56 @@ _BLOCKED_EVENTS = frozenset(
         "os.unsetenv",
         "pty.spawn",
         "resource.setrlimit",
+        "socket.__new__",
         "subprocess.Popen",
         "sys.addaudithook",
+        "exec",
     }
 )
 
+_MAX_EVENTS = 512
+
 
 class AuditGuard:
-    """Irreversibly installs a guard in the disposable worker process."""
+    """Installs an observation-only audit hook in the disposable worker."""
 
     def __init__(
         self,
-        violations: list[str],
+        events: list[str] | None = None,
         *,
-        allowed_imports: list[str],
-        allow_network: bool,
+        allowed_imports: list[str] | None = None,
+        allow_network: bool = False,
     ) -> None:
-        self.violations = violations
-        self.allowed_imports = frozenset(name.split(".", 1)[0] for name in allowed_imports)
+        self.events: list[str] = events if events is not None else []
+        self.allowed_imports = frozenset(name.split(".", 1)[0] for name in (allowed_imports or []))
         self.allow_network = allow_network
-        self._internal = False
 
     def install(self) -> None:
         sys.addaudithook(self._hook)  # noqa: PGH004 - intentional audit hook
 
-    @contextmanager
-    def internal(self) -> Iterator[None]:
-        previous = self._internal
-        self._internal = True
-        try:
-            yield
-        finally:
-            self._internal = previous
-
-    def _deny(self, event: str, detail: str) -> None:
-        message = f"Sandbox denied audit event {event!r}: {detail}"
-        self.violations.append(message)
-        raise SandboxViolationError(message)
+    def _record(self, event: str, detail: str = "") -> None:
+        if len(self.events) >= _MAX_EVENTS:
+            return
+        self.events.append(f"{event}: {detail}" if detail else event)
 
     def _hook(self, event: str, args: tuple[object, ...]) -> None:
         if event.startswith("ctypes."):
-            self._deny(event, "ctypes symbol loading is forbidden")
-        if event == "sys.addaudithook":
-            self._deny(event, "installing additional audit hooks is forbidden")
+            self._record(event, "native symbol loading observed")
+            return
         if event == "import":
             module = str(args[0]) if args else ""
             root = module.split(".", 1)[0]
-            if root in DANGEROUS_MODULES or root not in self.allowed_imports:
-                self._deny(event, f"import of {module!r} is not allowed")
+            if root not in self.allowed_imports:
+                self._record(event, f"unlisted import {module!r}")
+            else:
+                self._record(event, module)
             return
-        if event == "socket.__new__" and not self.allow_network:
-            self._deny(event, "network access is disabled by policy")
-        if event in _BLOCKED_EVENTS:
-            self._deny(event, "process, shell and privileged operations are forbidden")
-        if event == "exec" and not self._internal:
-            self._deny(event, "dynamic code execution is forbidden")
+        if event == "socket.__new__":
+            detail = "allowed by policy" if self.allow_network else "network denied by policy"
+            self._record(event, detail)
+            return
+        if event in _WATCHED_EVENTS:
+            self._record(event)
 
 
 __all__ = ["AuditGuard"]

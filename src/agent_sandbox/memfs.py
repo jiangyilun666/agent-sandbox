@@ -1,4 +1,4 @@
-"""Pure in-memory virtual filesystem for V4.
+"""Pure in-memory virtual filesystem for V5.
 
 No sandboxed operation touches the host filesystem: ``open``, ``os.open``,
 ``io.open``, ``pathlib.Path.open``, directory listing, deletion, rename and
@@ -394,11 +394,16 @@ class MemoryFileSystem:
     ) -> int:
         if dir_fd is not None:
             self._deny("Sandbox denied os.open() with dir_fd")
+        normalised = self._normalise(path)
+        if not any(_under(root, normalised) for root in self.policy.allowed_os_open_paths):
+            self._deny(
+                f"Sandbox denied os.open({normalised!r}): path is not in allowed_os_open_paths"
+            )
         write = bool(flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND))
         read = not bool(flags & os.O_WRONLY)
         if flags & os.O_RDWR:
             read = True
-        self._access(self._normalise(path), read=read, write=write)
+        self._access(normalised, read=read, write=write)
         if flags & os.O_APPEND:
             open_mode = "a+b"
         elif flags & os.O_EXCL:
@@ -631,13 +636,13 @@ class MemoryFileSystem:
         self._cwd = normalised
 
     def readlink(self, path: object, **kwargs: object) -> str:
-        raise OSError("symlinks are not represented in the V4 memory VFS")
+        raise OSError("symlinks are not represented in the V5 memory VFS")
 
     def symlink(self, src: object, dst: object, **kwargs: object) -> None:
-        self._deny("symlinks are disabled in the V4 memory VFS")
+        self._deny("symlinks are disabled in the V5 memory VFS")
 
     def link(self, src: object, dst: object, **kwargs: object) -> None:
-        self._deny("hard links are disabled in the V4 memory VFS")
+        self._deny("hard links are disabled in the V5 memory VFS")
 
     @contextmanager
     def installed(self) -> Iterator[None]:

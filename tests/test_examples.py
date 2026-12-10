@@ -28,8 +28,8 @@ def test_safe_example_runs_with_memory_vfs(capsys) -> None:
     captured = capsys.readouterr()
     assert "this file exists only in the sandbox memory VFS" in captured.out
     assert "safe_script: finished" in captured.out
-    assert not (ROOT / "v4_demo_output.txt").exists()
-    assert not (Path("/workspace/v4_demo_output.txt")).exists()
+    assert not (ROOT / "v5_demo_output.txt").exists()
+    assert not (Path("/workspace/v5_demo_output.txt")).exists()
 
 
 def test_dangerous_read_example_is_blocked(capsys) -> None:

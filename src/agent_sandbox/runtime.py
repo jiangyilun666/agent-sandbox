@@ -1,4 +1,4 @@
-"""V4 public executor: AST gate, bytecode gate and isolated worker."""
+"""V5 public executor: logical policy gates plus a disposable worker."""
 
 from __future__ import annotations
 
@@ -9,12 +9,16 @@ from typing import Any
 from .backend import run_isolated
 from .bytecode import scan_code
 from .bytecode import violations_to_strings as bytecode_strings
+from .credentials import CredentialVault, merge, scan_text
 from .interceptor import check_code
 from .interceptor import violations_to_strings as ast_strings
 from .policy import SandboxPolicy
 from .result import ExecutionResult
 
-_BACKEND_DESCRIPTION = "Linux namespaces + seccomp in a disposable process"
+_BACKEND_DESCRIPTION = (
+    "V5 logical sandbox: AST/bytecode policy, memory VFS and attestation "
+    "(not a kernel isolation boundary)"
+)
 
 
 def _gate_failure(
@@ -35,7 +39,14 @@ def _gate_failure(
 
 
 class SandboxExecutor:
-    """Execute Python source under the V4 layered isolation model."""
+    """Execute Python source under the V5 logical-policy model.
+
+    The executor does not claim OS isolation.  It enforces import/attribute
+    policy, redirects file I/O into a memory VFS and can optionally request a
+    Linux namespace as defence in depth.  When that namespace is unavailable,
+    the policy must explicitly set ``allow_degraded=True`` or the worker fails
+    closed with ``SandboxDegradedError``.
+    """
 
     def run(
         self,
@@ -50,13 +61,6 @@ class SandboxExecutor:
         if not isinstance(code, (str, bytes)):
             raise TypeError("code must be str or bytes")
 
-        ast_violations = check_code(
-            code,
-            filename=filename,
-            allowed_imports=policy.allowed_imports,
-        )
-        if ast_violations:
-            return _gate_failure(ast_strings(ast_violations), "ast-gate")
         if isinstance(code, bytes):
             try:
                 source = code.decode("utf-8")
@@ -68,26 +72,45 @@ class SandboxExecutor:
         else:
             source = code
 
+        vault = merge([CredentialVault.from_environment(), scan_text(source)])
+        masked_source = vault.mask_text(source)
+
+        ast_violations = check_code(
+            masked_source,
+            filename=filename,
+            allowed_imports=policy.allowed_imports,
+        )
+        if ast_violations:
+            result = _gate_failure(ast_strings(ast_violations), "ast-gate")
+            result.credentials_masked = vault.masked_count
+            return result
+
         try:
-            compiled = compile(source, filename, "exec")
+            compiled = compile(masked_source, filename, "exec")
         except (SyntaxError, ValueError) as exc:
-            return _gate_failure([f"ast:syntax-error: {exc}"], "ast-gate")
+            result = _gate_failure([f"ast:syntax-error: {exc}"], "ast-gate")
+            result.credentials_masked = vault.masked_count
+            return result
         bytecode_violations = scan_code(
             compiled,
             filename=filename,
             allowed_imports=policy.allowed_imports,
         )
         if bytecode_violations:
-            return _gate_failure(
+            result = _gate_failure(
                 bytecode_strings(bytecode_violations),
                 "bytecode-gate",
             )
+            result.credentials_masked = vault.masked_count
+            return result
 
-        return run_isolated(
-            source,
+        result = run_isolated(
+            masked_source,
             policy,
             filename=_absolute_filename(filename),
         )
+        result.credentials_masked = max(result.credentials_masked, vault.masked_count)
+        return result
 
     def run_file(
         self,

@@ -240,3 +240,32 @@ def test_run_timeout_option(tmp_path: Path, capsys) -> None:
 def test_unknown_command_raises() -> None:
     with pytest.raises(SystemExit):
         main(["unknown"])
+
+
+def test_attest_emits_json(tmp_path: Path, capsys) -> None:
+    script = write_script(tmp_path, "safe.py", "print('ok')\n")
+    assert (
+        main(
+            [
+                "attest",
+                str(script),
+                "--allow-degraded",
+                "--allow-os-open",
+                "/workspace",
+                "--max-fds",
+                "32",
+            ]
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["schema"] == "agent-sandbox.attestation/v5"
+    assert payload["verdict"] == "allow"
+    assert payload["predicate"]["staticChecksPassed"] is True
+
+
+def test_attest_denies_dangerous_script(tmp_path: Path, capsys) -> None:
+    script = write_script(tmp_path, "bad.py", "eval('1')\n")
+    assert main(["attest", str(script), "--allow-degraded"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["verdict"] == "deny"

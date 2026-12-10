@@ -1,129 +1,190 @@
-# agent-sandbox V4 — Agent 终极执行沙箱
+# Agent Logical Sandbox & Policy Attestation Engine
 
-**Kernel-assisted, memory-only execution sandbox for untrusted AI-agent Python.
-Zero third-party runtime dependencies.**
+**V5.0.0 — policy enforcement and evidence production, not kernel isolation.**
 
-V4 replaces the V1/V2 “path prefix” model with a layered, OS-level defence:
+> ## ⚠️ Read this first
+>
+> **This module is NOT a kernel-level isolation boundary and does not replace a
+> virtual machine.**
+>
+> Pure Python cannot stop a malicious native extension that is already loaded
+> into the process, nor can it safely enforce a host syscall policy. There is
+> **no seccomp/BPF filter** in V5. A process with arbitrary native code can call
+> `openat(2)`, `execve(2)`, `fork(2)` or `connect(2)` directly and bypass every
+> Python-level control in this package.
+>
+> Use gVisor, Firecracker, a container with a hardened runtime, or a separate
+> machine when the code is genuinely hostile. V5 is the **policy and evidence
+> layer** that wraps a logical execution with AST/bytecode checks, a memory
+> VFS, credential minimisation, quotas, fail-closed degradation and a standard
+> JSON attestation receipt.
+
+## Why V5 exists
+
+V4 attempted to build a kernel sandbox with hand-written seccomp-BPF and
+namespaces. A third-party review correctly found that this was the wrong
+positioning: it was neither a complete kernel boundary nor honest about its
+limits. V5 deliberately removes that claim instead of polishing it.
+
+The useful product is:
+
+1. **Policy enforcement** — what the Python program may import, which
+   attributes it may touch, which virtual files it may read/write, and whether
+   degraded execution was authorised.
+2. **Attestation** — a standard JSON record of the code hash, policy hash,
+   static checks, execution outcome, audit observations and violations.
+3. **Data minimisation** — credentials found in source or the environment are
+   masked before the logical program runs.
+
+## What V5 enforces (Python-level)
+
+| Layer | What it actually does |
+| --- | --- |
+| AST gate | Denies `eval`/`exec`/`compile`, `__import__`, dangerous attributes, relative/star imports, environment-dumping names, ctypes internals |
+| Bytecode gate | Recursively scans `co_code` + nested code objects for `IMPORT_NAME`, `IMPORT_FROM`, dangerous `LOAD_ATTR`, forbidden globals |
+| Import allowlist | Imports are denied by default; only explicit `allowed_imports` roots are imported and hard-dangerous modules stay blocked |
+| Memory VFS | `open`, `io.open`, `pathlib.Path.open`, `os.open`, `os.stat`, `listdir`, `rename`, etc. are redirected into dictionaries/`BytesIO`; no host file is created |
+| `os.open` path allowlist | `os.open` is denied unless the normalised virtual path is under `allowed_os_open_paths`; empty means deny all |
+| CredentialVault | Common API-key shapes in source/environment are replaced with stable redaction tokens before execution; the worker environment is scrubbed |
+| Fail-closed degradation | A non-Linux host, or a failed optional Linux namespace attempt, raises `SandboxDegradedError` unless `allow_degraded=True` was explicitly authorised |
+| Resource limits | POSIX `RLIMIT_AS`/`CPU`/`NOFILE`/`CORE`/`FSIZE`; Windows Job Object; wall-clock timeout; process-group cleanup |
+| Audit hook | **Observation only** — records `ctypes.*`, imports, `os.system`, `os.fork`, `socket.__new__`, etc. for the receipt. It is not treated as a security boundary and is trivially bypassable by native code |
+
+## What V5 does not enforce
+
+- **No seccomp.** The hand-written BPF filter and `PR_SET_SECCOMP` path are gone.
+- **No kernel namespace guarantee.** V5 can *attempt* `unshare(2)` on Linux as
+  defence in depth. If that call fails, execution is blocked unless degraded
+  mode was explicitly authorised. It is still not a VM.
+- **No host syscall interception.** `HOST_SYSCALL_DENYLIST = {"openat",
+  "openat2"}` is policy/attestation metadata. CPython cannot intercept those
+  syscalls for arbitrary native code; the receipt states this explicitly.
+- **No protection from malicious native extensions.** Memory-corruption exploits,
+  kernel bugs, already-open host fds and direct syscalls are out of scope.
+- **No shell guarantee.** The old `allow_shell` flag is retained for source
+  compatibility and emits a warning. It is not a security boundary.
+
+## Architecture
 
 ```text
-AST gate
-  -> bytecode gate (dis / co_code)
-    -> disposable process
-      -> Linux namespaces (network/mount/IPC/UTS)
-        -> seccomp-BPF via prctl
-          -> audit hook (ctypes / shell / socket / imports)
-            -> in-memory VFS only
-              -> rlimits or Windows Job Object
+untrusted Python source
+  │
+  ├─ CredentialVault.scan/mask (source + environment)
+  ├─ AST gate
+  ├─ bytecode gate
+  ├─ policy validation
+  └─ disposable worker
+       ├─ optional unshare(2) mitigation ── failure? ──> fail closed
+       ├─ process group / Job Object + rlimits
+       ├─ memory VFS + os.open allowlist
+       ├─ observation-only AuditGuard
+       └─ result + audit events + redaction count
+  │
+  └─ Attestation receipt (JSON)
 ```
 
-This is still a **logical sandbox**, not a hypervisor. It raises the cost of
-escape dramatically, but a kernel bug or a memory-corruption exploit inside an
-already-loaded native extension remains outside what any pure-Python design can
-guarantee. The implementation is deliberately honest about that boundary.
+## CredentialVault
 
-## What V4 rebuilds
+`CredentialVault` recognises common credential shapes:
 
-| Area | V4 implementation |
-| --- | --- |
-| Isolation | Spawned worker process, `os.setsid()` process group, POSIX `killpg`, Windows Job Object |
-| Network | `unshare(CLONE_NEWNET)` + seccomp deny of socket/connect/bind/listen/accept/send/recv |
-| Syscall policy | seccomp-BPF denylist installed with `prctl(PR_SET_SECCOMP)` |
-| Import policy | Imports disabled by default; both AST and bytecode reject `IMPORT_NAME`/`IMPORT_FROM` unless explicitly allowed |
-| Bytecode | Recursive `dis.get_instructions` scan, including nested code objects |
-| Files | Pure-memory VFS backed by dictionaries + `BytesIO`; no host `open` |
-| C extensions | `ctypes`/`_ctypes` hard denied; audit hook on `ctypes.dlopen`, `ctypes.dlsym`, `ctypes.cdata` |
-| Shell | Shell/exec/fork/process creation denied by audit + seccomp; legacy `allow_shell` is ignored with a warning |
-| Resources | `RLIMIT_AS`, `RLIMIT_CPU`, `RLIMIT_NOFILE`, `RLIMIT_CORE`, `RLIMIT_FSIZE`, wall-clock timeout |
-| Destructors | Script globals are drained while the VFS/module patches are still active |
+- OpenAI `sk-...`
+- Anthropic `sk-ant-...`
+- GitHub `ghp_...`, `github_pat_...`
+- AWS `AKIA...`
+- Google `AIza...`
+- Slack/Stripe keys
+- environment names matching `*_API_KEY`, `*_TOKEN`, `*_SECRET`,
+  `*_PASSWORD`, `*_PRIVATE_KEY`, `*_ACCESS_KEY`
 
-## Linux namespaces + seccomp: exact mechanism
+Secrets are replaced with `[REDACTED:<label>:<sha256-prefix>]`. The receipt only
+contains counts and hashes, never raw secrets or raw stdout/stderr.
 
-No `libseccomp`, no `python-seccomp`, no C extension.
+```python
+from agent_sandbox import SandboxExecutor, SandboxPolicy
 
-1. The worker calls `unshare(CLONE_NEWNS | CLONE_NEWIPC | CLONE_NEWUTS)` and,
-   unless network was explicitly allowed, `CLONE_NEWNET`. `unshare(2)` is
-   reached through `ctypes.CDLL(None).unshare`.
-2. The worker calls
-   `prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)`.
-3. The worker builds a BPF program with the kernel ABI structs:
-   - `struct sock_filter { __u16 code; __u8 jt; __u8 jf; __u32 k; }`
-   - `struct sock_fprog { unsigned short len; struct sock_filter *filter; }`
-4. The program loads `seccomp_data.nr`, compares it with an architecture-specific
-   syscall-number denylist and returns `SECCOMP_RET_ERRNO | EPERM`.
-5. It installs the program with
-   `prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog, 0, 0)`.
+result = SandboxExecutor().run(
+    "token = 'sk-proj-replace-me-1234567890'\nprint(token)\n",
+    SandboxPolicy(allow_degraded=True),
+)
+# stdout contains [REDACTED:openai:...], not the key
+```
 
-Denied syscalls include `execve`, `execveat`, `fork`, `vfork`, `clone`,
-`clone3`, `mount`, `umount2`, `pivot_root`, `chroot`, `ptrace`,
-`process_vm_readv/writev`, `kexec_*`, `bpf`, `perf_event_open`, `userfaultfd`,
-`setns`, `unshare`, `open_by_handle_at`, `keyctl`, and (when network is denied)
-the socket syscall family. x86_64 and aarch64 tables are included. Unknown
-architectures fail closed for seccomp and emit a warning.
+## Fail-closed degradation
 
-On a non-Linux host, or if namespaces/seccomp cannot be installed (for example
-an unprivileged container without `CAP_SYS_ADMIN`), the worker still runs in a
-separate process and emits an explicit warning. The code-level audit hook, VFS,
-import gates and resource limits remain active. **This is weaker than Linux
-namespaces+seccomp and is reported as such.**
+V5 defaults to refusal. On Windows/macOS, or when Linux `unshare(2)` fails:
 
-## Bytecode gate
+```text
+SandboxDegradedError: kernel-level isolation is unavailable on this platform
+and allow_degraded is not set; refusing to execute
+```
 
-After the AST gate, the worker re-parses using `dis.get_instructions`. The scan
-is recursive over `co_consts` code objects, so a hidden import inside a nested
-function or comprehension is still found.
+Authorise logical-only execution explicitly:
 
-Rejected bytecode:
+```python
+SandboxPolicy(allow_degraded=True)
+```
 
-- `IMPORT_NAME`, `IMPORT_FROM`, `IMPORT_STAR` unless the module is explicitly
-  present in `allowed_imports`; `ctypes`, `_ctypes`, `sys`, `builtins`,
-  `importlib`, `inspect`, `operator`, `pickle`, etc. are always hard-denied.
-- `LOAD_ATTR` / `LOAD_METHOD` / `STORE_ATTR` / `DELETE_ATTR` with dangerous names
-  (`__subclasses__`, `__globals__`, `__code__`, `CDLL`, `dlopen`, ...).
-- `LOAD_NAME` / `LOAD_GLOBAL` of `eval`, `exec`, `compile`, `__import__`,
-  `__builtins__`.
-- Star imports and relative imports.
+or, for a single CLI execution:
 
-The AST layer catches the same constructs first; the bytecode layer is
-defence-in-depth against source/AST tricks and accidental coverage gaps.
+```bash
+agent-sandbox run script.py --allow-degraded
+```
 
-## In-memory VFS
+An operator can also set `AGENT_SANDBOX_ALLOW_DEGRADED=1`. This is an explicit
+authorisation, not a silent fallback. The default remains deny.
 
-`agent_sandbox/memfs.py` implements `MemoryFileSystem`:
+The result carries `degraded=True`, and the attestation exposes it so a verifier
+can reject logical-only runs if it requires a stronger boundary.
 
-- files: `dict[str, bytes]`
-- directories: `set[str]`
-- open handles: `BytesIO` / `TextIOWrapper`
-- all paths are POSIX-shaped virtual paths; `..` cannot escape `/`
-- default writable virtual roots: `/workspace`, `/tmp`
+## Attestation receipt
 
-`MemoryFileSystem.installed()` temporarily replaces:
+```python
+from agent_sandbox import SandboxPolicy, generate_attestation
 
-- `builtins.open`, `io.open`, `io.FileIO`, `io.open_code`
-- `pathlib.Path.open`
-- `os.open/read/write/close/lseek/fstat`
-- `os.stat/lstat/access/listdir/scandir`
-- `os.mkdir/makedirs/rmdir/removedirs/remove/unlink/rename/replace`
-- `os.chmod/utime/truncate/getcwd/chdir/readlink/symlink/link`
+receipt = generate_attestation(
+    "agent_task.py",
+    SandboxPolicy(allow_degraded=True),
+)
+```
 
-Every operation resolves and authorises the virtual path before touching the
-in-memory store. The dictionary lives only in the disposable worker and is
-destroyed when the process exits. Nothing is written to the host filesystem.
+The JSON receipt contains:
 
-## Process group and resource control
+- `schema: "agent-sandbox.attestation/v5"`
+- `code.sha256`, `code.size`, `code.lines`
+- `policy.sha256` and a non-secret policy summary
+- `static.passed`, AST violations, bytecode violations
+- `execution.success`, `exitCode`, `backend`, `degraded`
+- `execution.auditEvents` (observation log)
+- `execution.credentialsMasked`
+- SHA256 of stdout/stderr (raw output is deliberately not embedded)
+- `hostSyscallDenylist: ["openat", "openat2"]`
+- `predicate` object for `agent-deal`'s `SandboxAttestationPredicate`:
+  `type`, `verdict`, `codeSha256`, `policyHash`, `staticChecksPassed`,
+  `degraded`, `violations`, `auditEventCount`
 
-- POSIX child calls `os.setsid()`; parent timeout path calls `os.killpg(pid,
-  SIGKILL)`.
-- Windows parent assigns the worker to a Job Object with
-  `JOB_OBJECT_LIMIT_PROCESS_MEMORY`, `JOB_OBJECT_LIMIT_ACTIVE_PROCESS` and
-  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Closing/terminating the job kills the
-  whole tree.
-- `resource.setrlimit` applies `RLIMIT_AS`, `RLIMIT_CPU`, `RLIMIT_NOFILE`,
-  `RLIMIT_CORE`, and `RLIMIT_FSIZE` on POSIX.
-- The parent enforces the wall-clock timeout. A timeout returns exit code `124`
-  and a policy violation.
-- On Windows, the Job Object memory limit is the actual `RLIMIT_AS` analogue;
-  a Python allocation guard also catches a single oversized `bytearray`/`bytes`
-  allocation for deterministic `MemoryError` tests.
+The receipt is **unsigned evidence**, not a cryptographic proof of isolation.
+A verifier must decide whether logical-only execution is acceptable for its
+threat model.
+
+## CLI
+
+```text
+agent-sandbox run    <script.py> [--allow-degraded] [--allow-read VPATH] ...
+agent-sandbox attest <script.py> [--allow-degraded] [--allow-read VPATH] ...
+agent-sandbox check  <script.py> [--allow-import MODULE] [--json]
+```
+
+`run` returns the program's exit code (`124` on timeout). `attest` always emits
+JSON and exits `0` only when the verdict is `allow`.
+
+Examples on a non-Linux host:
+
+```bash
+python -m agent_sandbox run examples/safe_script.py --allow-degraded
+python -m agent_sandbox run examples/dangerous_read.py --allow-degraded
+python -m agent_sandbox attest examples/safe_script.py --allow-degraded
+python -m agent_sandbox check examples/dangerous_eval.py --json
+```
 
 ## Policy
 
@@ -131,154 +192,48 @@ destroyed when the process exits. Nothing is written to the host filesystem.
 from agent_sandbox import SandboxPolicy
 
 policy = SandboxPolicy(
-    allowed_read_paths=["/workspace", "/tmp"],
-    allowed_write_paths=["/workspace", "/tmp"],
-    allow_network=False,
-    allow_shell=False,  # V4 always denies process creation
-    allowed_imports=[],  # imports are off by default
+    allowed_read_paths=["/workspace"],
+    allowed_write_paths=["/workspace"],
+    allowed_os_open_paths=["/workspace"],  # empty => all os.open denied
+    allowed_imports=[],  # no imports by default
+    allow_network=False,  # metadata/logical policy
+    allow_degraded=False,  # fail closed by default
     memory_limit_mb=128,
     cpu_time_seconds=3,
     max_file_descriptors=64,
     timeout_seconds=5.0,
     max_output_bytes=262_144,
-    initial_files={"/workspace/in.txt": "seed"},
+    initial_files={"/workspace/input.txt": "seed"},
 )
 ```
 
-`allowed_imports` exists only for trusted, explicit kernel probes/tests. A normal
-agent script should leave it empty.
+`allow_network` is recorded in the policy/attestation; it is not a kernel
+network namespace guarantee. Use `allowed_imports` only for explicitly trusted
+modules; never use it to grant untrusted code arbitrary stdlib access.
 
-## Python API
+## Verification
 
-```python
-from agent_sandbox import SandboxExecutor, SandboxPolicy
-
-result = SandboxExecutor().run(
-    """
-    open('/workspace/out.txt', 'w').write('memory only')
-    print(open('/workspace/out.txt').read())
-    """,
-    SandboxPolicy(),
-)
-
-print(result.success)  # True
-print(result.stdout)  # memory only\n
-print(result.backend)  # multiprocessing-fallback on non-Linux
-print(result.warnings)  # explicit fallback warning
-```
-
-`ExecutionResult`:
-
-```python
-@dataclass
-class ExecutionResult:
-    success: bool
-    stdout: str
-    stderr: str
-    policy_violations: list[str]
-    exit_code: int
-    backend: str
-    warnings: list[str]
-```
-
-## CLI
+Local Windows 10 run (logical-only mode is explicitly authorized by the test
+conftest; production default remains deny):
 
 ```text
-agent-sandbox run <script.py> [--allow-read VPATH] [--allow-write VPATH]
-                              [--allow-import MODULE] [--allow-net]
-                              [--memory-mb N] [--cpu-seconds N]
-                              [--timeout SECONDS] [--max-fds N] [--json]
-agent-sandbox check <script.py> [--allow-import MODULE] [--json]
-```
-
-Examples:
-
-```bash
-python -m agent_sandbox run examples/safe_script.py
-python -m agent_sandbox run examples/dangerous_read.py
-python -m agent_sandbox check examples/dangerous_eval.py --json
-python -m agent_sandbox run examples/safe_script.py --json
-```
-
-Exit codes:
-
-- `run`: `0` only on success; `1` for AST/bytecode gate, runtime violation, or
-  ordinary exception; `124` for wall-clock timeout; explicit `SystemExit(n)`
-  is propagated.
-- `check`: `0` when both AST and bytecode gates pass, `1` otherwise.
-
-## Defence matrix
-
-| Attack | First line | Second line | Kernel / OS line |
-| --- | --- | --- | --- |
-| `eval` / `exec` / `compile` | AST | bytecode `LOAD_GLOBAL` | restricted builtins |
-| `import ctypes` | AST import gate | bytecode `IMPORT_NAME` | audit `ctypes.*` |
-| `ctypes.CDLL(None)` | AST attribute gate | bytecode `LOAD_ATTR` | audit `ctypes.dlopen` |
-| `os.fork` zombie | audit `os.fork` | import gate default | seccomp denies `fork`/`clone` |
-| `subprocess.Popen` / `os.system` | AST import gate | audit `subprocess.Popen` / `os.system` | seccomp `execve` |
-| socket / localhost | audit `socket.__new__` | import gate | `CLONE_NEWNET` + seccomp socket family |
-| `open('/etc/passwd')` | VFS policy | memory-only FS | no host fd returned |
-| write probe | VFS dictionary | no host write API | worker exit destroys data |
-| `mmap`/large alloc | single-allocation guard | `RLIMIT_AS` | Windows Job Object / OOM |
-| infinite loop | wall-clock timeout | `RLIMIT_CPU` | process-group / Job kill |
-| destructor escape | globals drained under active patches | memfs callback records violation | worker exit |
-| environment leak | AST `os.environ`/`getenv` deny | guarded `getattr` | no host env copied |
-
-## Demos
-
-```text
-$ python -m agent_sandbox run examples/safe_script.py
-this file exists only in the sandbox memory VFS
-safe_script: finished
-exit=0
-
-$ python -m agent_sandbox run examples/dangerous_read.py
-dangerous_read: attempting to read /etc/passwd
-SandboxViolationError: Sandbox denied read access to '/etc/passwd': outside allowed_read_paths
-exit=1
-
-$ python -m agent_sandbox check examples/dangerous_eval.py
-examples/dangerous_eval.py:4:7: [dangerous-builtin] use of forbidden builtin 'eval'
-exit=1
-```
-
-## Development
-
-```bash
-python -m pip install -e ".[dev]"
-python -m pytest
-python -m ruff check .
-python -m ruff format --check .
-python -m mypy src/agent_sandbox
-```
-
-Current local result (Windows 10 fallback; no WSL/Docker available in this
-workspace):
-
-```text
-261 passed
-coverage: 97.24% (branch coverage, fail-under=95)
+286 passed
+coverage: 97.54% branch coverage (fail-under 95)
 ruff: All checks passed
-mypy: Success: no issues found in 17 source files
+ruff format: 37 files already formatted
+mypy: Success: no issues found in 19 source files
 ```
 
-The Linux seccomp/netns path is implemented and unit-tested with injected
-libc/kernel fakes; actual kernel acceptance must be exercised on a Linux host.
-A CI matrix is provided in `.github/workflows/ci.yml` for Ubuntu and Windows.
+## Licensing and CI
 
-## Honest limitations
+- MIT — see [LICENSE](LICENSE)
+- CI matrix: Ubuntu + Windows, Python 3.11, `pytest`, `ruff`, `mypy`
+- No runtime third-party dependencies
 
-- This is not a VM or a hypervisor. A kernel seccomp bug, a memory-corruption
-  exploit in an already-loaded native extension, or a privileged
-  `CAP_SYS_ADMIN` host module can still defeat it.
-- `unshare(CLONE_NEWNET)` requires the capability to create a network namespace;
-  unprivileged containers often deny it. The worker warns and relies on seccomp
-  socket denial in that case.
-- The VFS is Python-level. A native extension that bypasses Python and issues
-  raw syscalls can still touch the host if it already has a host file
-  descriptor; imports/ctypes are blocked to prevent loading such code.
-- `allow_shell=True` is accepted for source compatibility but is deliberately
-  ignored by V4: shell/exec/fork are always denied and a warning is returned.
-- The default import policy is deny-all. This is intentional. Agents should be
-  given capabilities through seeded virtual files, not by importing host code.
-- No formal verification or CVE-free guarantee is implied.
+## Honest summary
+
+V5 is a **policy enforcement layer with evidence output**. It is useful for
+constraining well-behaved Python agents, catching dangerous source before it
+runs, preventing accidental host-file/credential exposure, and producing a
+machine-readable attestation. It is **not** a security boundary against
+malicious native code. If that is the requirement, use a VM or gVisor.

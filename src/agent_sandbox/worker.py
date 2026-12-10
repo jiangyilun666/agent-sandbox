@@ -1,9 +1,9 @@
-"""Disposable worker process for V4.
+"""Disposable worker process for the V5 logical sandbox.
 
-The worker owns the only copy of the in-memory VFS.  On Linux it enters
-namespaces, installs a seccomp filter, applies rlimits and then installs the
-audit hook.  On Windows/macOS it deliberately falls back to multiprocessing
-isolation and reports that fact in ``warnings``.
+The worker owns the only copy of the in-memory VFS.  It applies import/AST
+policy, can optionally request a Linux namespace as defence in depth, scrubs
+known credentials from its environment and records audit events for the
+attestation receipt.  It is not a kernel isolation boundary.
 """
 
 from __future__ import annotations
@@ -23,7 +23,8 @@ from typing import Any, Callable, Optional
 from .audit import AuditGuard
 from .bytecode import scan_code
 from .bytecode import violations_to_strings as bytecode_strings
-from .errors import SandboxViolationError
+from .credentials import CredentialVault
+from .errors import SandboxDegradedError, SandboxViolationError
 from .interceptor import (
     DANGEROUS_MODULES,
     check_code,
@@ -32,7 +33,6 @@ from .interceptor import (
 from .interceptor import (
     violations_to_strings as ast_strings,
 )
-from .kernel import install_seccomp, unshare_namespaces
 from .limits import (
     apply_rlimits,
     backend_label,
@@ -40,7 +40,8 @@ from .limits import (
     set_process_group,
 )
 from .memfs import MemoryFileSystem
-from .policy import SandboxPolicy
+from .namespace import unshare_namespaces
+from .policy import HOST_SYSCALL_DENYLIST, SandboxPolicy
 
 _REAL_IMPORT = builtins.__import__
 
@@ -310,14 +311,18 @@ def _execute(
             "exit_code": 1,
             "backend": "static-gate",
             "warnings": warnings,
+            "degraded": False,
+            "audit_events": [],
+            "credentials_masked": 0,
         }
 
     fs = MemoryFileSystem(policy, on_violation=violations.append)
     stdout_buffer = io.StringIO()
     stderr_buffer = io.StringIO()
     exit_code = 0
+    audit_events: list[str] = []
     audit = AuditGuard(
-        violations,
+        audit_events,
         allowed_imports=policy.allowed_imports,
         allow_network=policy.allow_network,
     )
@@ -339,9 +344,8 @@ def _execute(
                 if install_audit:
                     audit.install()
                 try:
-                    with audit.internal():
-                        assert code is not None
-                        exec(code, globals_dict)  # noqa: S102 - the entire point
+                    assert code is not None
+                    exec(code, globals_dict)  # noqa: S102 - the entire point
                 finally:
                     _drain_globals(globals_dict)
         finally:
@@ -392,6 +396,9 @@ def _execute(
         "exit_code": exit_code,
         "backend": backend,
         "warnings": warnings,
+        "degraded": False,
+        "audit_events": audit_events,
+        "credentials_masked": 0,
     }
 
 
@@ -402,23 +409,50 @@ def execute_payload(payload: dict[str, Any]) -> dict[str, Any]:
     source: str = payload["code"]
     filename: str = payload.get("filename", "<sandbox>")
     warnings: list[str] = []
-    if not sys.platform.startswith("linux"):
-        warning = fallback_warning()
-        if warning:
-            warnings.append(warning)
+
+    vault = CredentialVault.from_environment()
+    vault.scrub_environment()
+
+    degraded = False
+    if sys.platform.startswith("linux"):
+        namespace_ok = unshare_namespaces(
+            allow_network=policy.allow_network,
+            warnings=warnings,
+        )
+        if not namespace_ok:
+            if not policy.allow_degraded:
+                raise SandboxDegradedError(
+                    "Linux namespace mitigation unavailable and allow_degraded is not set; "
+                    "refusing to execute a non-isolated logical sandbox"
+                )
+            warnings.append(fallback_warning())
+            degraded = True
+            backend = "logical-vfs-fallback"
+        else:
+            backend = backend_label()
+    else:
+        if not policy.allow_degraded:
+            raise SandboxDegradedError(
+                "kernel-level isolation is unavailable on this platform and "
+                "allow_degraded is not set; refusing to execute"
+            )
+        warnings.append(fallback_warning())
+        degraded = True
+        backend = "logical-vfs-fallback"
+
     if policy.allow_shell:
-        warnings.append("allow_shell is ignored: V4 always denies process creation")
-    if set_process_group(warnings):
-        pass
+        warnings.append(
+            "allow_shell is ignored as a guarantee: imports remain policy-gated "
+            "and pure-Python execution cannot enforce shell isolation"
+        )
+    set_process_group(warnings)
     apply_rlimits(policy, warnings)
 
-    backend = "multiprocessing-fallback"
-    if sys.platform.startswith("linux"):
-        unshare_namespaces(allow_network=policy.allow_network, warnings=warnings)
-        seccomp_ok = install_seccomp(allow_network=policy.allow_network, warnings=warnings)
-        backend = backend_label() if seccomp_ok else "linux-userland-fallback"
-
-    return _execute(source, policy, filename, backend, warnings)
+    result = _execute(source, policy, filename, backend, warnings)
+    result["degraded"] = degraded
+    result["credentials_masked"] = max(result.get("credentials_masked", 0), vault.masked_count)
+    result["host_syscall_denylist"] = sorted(HOST_SYSCALL_DENYLIST)
+    return result
 
 
 def worker_main(conn: Connection, payload: dict[str, Any]) -> None:
@@ -427,14 +461,23 @@ def worker_main(conn: Connection, payload: dict[str, Any]) -> None:
     try:
         result = execute_payload(payload)
     except BaseException as exc:
+        if isinstance(exc, SandboxDegradedError):
+            stderr = f"SandboxDegradedError: {exc}\n"
+            startup_warning = "worker refused to start without explicit degraded authorization"
+        else:
+            stderr = format_exception(exc)
+            startup_warning = "worker crashed before sandbox startup completed"
         result = {
             "success": False,
             "stdout": "",
-            "stderr": format_exception(exc),
+            "stderr": stderr,
             "policy_violations": [f"backend-error: {exc}"],
             "exit_code": 1,
-            "backend": "multiprocessing-fallback",
-            "warnings": ["worker crashed before sandbox startup completed"],
+            "backend": "logical-vfs-fallback",
+            "warnings": [startup_warning],
+            "degraded": True,
+            "audit_events": [],
+            "credentials_masked": 0,
         }
     try:
         conn.send(result)

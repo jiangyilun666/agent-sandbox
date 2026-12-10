@@ -201,10 +201,6 @@ def test_execute_payload_branches(monkeypatch) -> None:
         lambda **kwargs: False,
     )
     monkeypatch.setattr(
-        "agent_sandbox.worker.install_seccomp",
-        lambda **kwargs: False,
-    )
-    monkeypatch.setattr(
         "agent_sandbox.worker._execute",
         lambda source, policy, filename, backend, warnings, **kwargs: {
             "success": True,
@@ -353,8 +349,10 @@ def test_execute_payload_linux_and_process_group(monkeypatch) -> None:
     monkeypatch.setattr("agent_sandbox.worker.set_process_group", lambda warnings: True)
     monkeypatch.setattr("agent_sandbox.worker.apply_rlimits", lambda policy, warnings: None)
     monkeypatch.setattr("agent_sandbox.worker.unshare_namespaces", lambda **kwargs: True)
-    monkeypatch.setattr("agent_sandbox.worker.install_seccomp", lambda **kwargs: True)
-    monkeypatch.setattr("agent_sandbox.worker.backend_label", lambda: "linux-namespaces+seccomp")
+    monkeypatch.setattr(
+        "agent_sandbox.worker.backend_label",
+        lambda: "linux-namespaces+logical-vfs",
+    )
     monkeypatch.setattr(
         "agent_sandbox.worker._execute",
         lambda source, policy, filename, backend, warnings, **kwargs: {
@@ -370,6 +368,44 @@ def test_execute_payload_linux_and_process_group(monkeypatch) -> None:
     monkeypatch.setattr("agent_sandbox.worker.sys.platform", "linux")
     result = execute_payload({"code": "print(1)", "filename": "<x>", "policy": SandboxPolicy()})
     assert result["backend"].startswith("linux")
+    assert result["degraded"] is False
+
+
+def test_execute_payload_fails_closed_without_degraded_authorization(monkeypatch) -> None:
+    from agent_sandbox.errors import SandboxDegradedError
+
+    monkeypatch.setattr("agent_sandbox.worker.unshare_namespaces", lambda **kwargs: False)
+    called = False
+
+    def fake_execute(*args, **kwargs):
+        nonlocal called
+        called = True
+        return {}
+
+    monkeypatch.setattr("agent_sandbox.worker._execute", fake_execute)
+    payload = {
+        "code": "open('/workspace/should-not-exist', 'w').write('x')",
+        "filename": "<x>",
+        "policy": SandboxPolicy(allow_degraded=False),
+    }
+    with pytest.raises(SandboxDegradedError):
+        execute_payload(payload)
+    assert called is False
+
+
+def test_linux_namespace_failure_fails_closed(monkeypatch) -> None:
+    from agent_sandbox.errors import SandboxDegradedError
+
+    monkeypatch.setattr("agent_sandbox.worker.sys.platform", "linux")
+    monkeypatch.setattr("agent_sandbox.worker.unshare_namespaces", lambda **kwargs: False)
+    with pytest.raises(SandboxDegradedError):
+        execute_payload(
+            {
+                "code": "print('never')",
+                "filename": "<x>",
+                "policy": SandboxPolicy(allow_degraded=False),
+            }
+        )
 
 
 def test_worker_main_send_failure(monkeypatch) -> None:
@@ -393,3 +429,69 @@ def test_worker_main_send_failure(monkeypatch) -> None:
         },
     )
     worker_main(BadConn(), {})  # type: ignore[arg-type]
+
+
+def test_stdio_worker_failure_is_fail_closed(monkeypatch) -> None:
+    payload = {"code": "print(1)", "filename": "<x>", "policy": SandboxPolicy()}
+    fake_in = type("FakeIn", (), {})()
+    fake_in.buffer = io.BytesIO(pickle.dumps(payload))
+    fake_out = type("FakeOut", (), {})()
+    fake_out.buffer = io.BytesIO()
+    monkeypatch.setattr(sys, "stdin", fake_in)
+    monkeypatch.setattr(sys, "stdout", fake_out)
+
+    def fail(payload: dict) -> dict:
+        raise RuntimeError("degraded")
+
+    monkeypatch.setattr("agent_sandbox._stdio_worker.execute_payload", fail)
+    assert _stdio_worker.main() == 1
+    result = pickle.loads(fake_out.buffer.getvalue())
+    assert result["success"] is False
+    assert result["degraded"] is True
+    assert result["warnings"]
+
+
+def test_stdio_worker_degraded_error_is_concise(monkeypatch) -> None:
+    from agent_sandbox.errors import SandboxDegradedError
+
+    payload = {"code": "print(1)", "filename": "<x>", "policy": SandboxPolicy()}
+    fake_in = type("FakeIn", (), {})()
+    fake_in.buffer = io.BytesIO(pickle.dumps(payload))
+    fake_out = type("FakeOut", (), {})()
+    fake_out.buffer = io.BytesIO()
+    monkeypatch.setattr(sys, "stdin", fake_in)
+    monkeypatch.setattr(sys, "stdout", fake_out)
+    monkeypatch.setattr(
+        "agent_sandbox._stdio_worker.execute_payload",
+        lambda payload: (_ for _ in ()).throw(SandboxDegradedError("no namespace")),
+    )
+    assert _stdio_worker.main() == 1
+    result = pickle.loads(fake_out.buffer.getvalue())
+    assert "SandboxDegradedError: no namespace" in result["stderr"]
+    assert "sandbox frames" not in result["stderr"]
+
+
+def test_linux_namespace_failure_authorized_degrades(monkeypatch) -> None:
+    monkeypatch.setattr("agent_sandbox.worker.sys.platform", "linux")
+    monkeypatch.setattr("agent_sandbox.worker.unshare_namespaces", lambda **kwargs: False)
+    monkeypatch.setattr(
+        "agent_sandbox.worker._execute",
+        lambda source, policy, filename, backend, warnings, **kwargs: {
+            "success": True,
+            "stdout": "",
+            "stderr": "",
+            "policy_violations": [],
+            "exit_code": 0,
+            "backend": backend,
+            "warnings": warnings,
+        },
+    )
+    result = execute_payload(
+        {
+            "code": "print(1)",
+            "filename": "<x>",
+            "policy": SandboxPolicy(allow_degraded=True),
+        }
+    )
+    assert result["degraded"] is True
+    assert result["backend"] == "logical-vfs-fallback"

@@ -1,6 +1,6 @@
-"""Backward-compatible VFS facade for V4.
+"""Backward-compatible VFS facade for V5.
 
-V4 no longer touches the host filesystem.  The historical ``vfs`` import path
+V5 no longer touches the host filesystem.  The historical ``vfs`` import path
 now points at the pure-memory implementation.
 """
 

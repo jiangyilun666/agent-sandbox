@@ -14,19 +14,31 @@ _IS_WINDOWS = sys.platform == "win32"
 _IS_LINUX = sys.platform.startswith("linux")
 
 
+def _last_error() -> int:
+    """Read errno through a cross-platform ctypes accessor.
+
+    The Windows-only last-error accessor is intentionally not used; Linux
+    must be able to import and call this module without an AttributeError.
+    """
+
+    getter = getattr(ctypes, "get_errno", None)
+    return int(getter()) if getter is not None else 0
+
+
 def backend_label() -> str:
     if _IS_LINUX:
-        return "linux-namespaces+seccomp"
-    return "multiprocessing-fallback"
+        return "linux-namespaces+logical-vfs"
+    return "logical-vfs-fallback"
 
 
 def fallback_warning() -> str:
     if _IS_LINUX:
         return ""
     return (
-        "Kernel namespaces and seccomp are unavailable on "
-        f"{platform.system() or sys.platform}; using the V4 multiprocessing "
-        "fallback. This is a weaker isolation boundary than Linux."
+        "Linux namespace mitigation is unavailable on "
+        f"{platform.system() or sys.platform}; V5 logical sandbox only. "
+        "This is not a kernel isolation boundary and requires explicit "
+        "allow_degraded authorization."
     )
 
 
@@ -155,7 +167,7 @@ def create_windows_job(
 
     job = kernel32.CreateJobObjectW(None, None)
     if not job:
-        warnings.append(f"CreateJobObjectW failed: {ctypes.get_last_error()}")
+        warnings.append(f"CreateJobObjectW failed: {_last_error()}")
         return None
     info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
     info.BasicLimitInformation.LimitFlags = (
@@ -166,18 +178,18 @@ def create_windows_job(
     info.BasicLimitInformation.ActiveProcessLimit = 1
     info.ProcessMemoryLimit = policy.memory_limit_mb * 1024 * 1024
     if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
-        warnings.append(f"SetInformationJobObject failed: {ctypes.get_last_error()}")
+        warnings.append(f"SetInformationJobObject failed: {_last_error()}")
         kernel32.CloseHandle(job)
         return None
 
     process = kernel32.OpenProcess(0x0100 | 0x0001, False, pid)
     if not process:
-        warnings.append(f"OpenProcess failed: {ctypes.get_last_error()}")
+        warnings.append(f"OpenProcess failed: {_last_error()}")
         kernel32.CloseHandle(job)
         return None
     try:
         if not kernel32.AssignProcessToJobObject(job, process):
-            warnings.append(f"AssignProcessToJobObject failed: {ctypes.get_last_error()}")
+            warnings.append(f"AssignProcessToJobObject failed: {_last_error()}")
             kernel32.CloseHandle(job)
             return None
     finally:
@@ -192,7 +204,7 @@ def terminate_windows_job(job: Optional[int], warnings: list[str]) -> None:
     kernel32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
     kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
     if not kernel32.TerminateJobObject(job, 1):
-        warnings.append(f"TerminateJobObject failed: {ctypes.get_last_error()}")
+        warnings.append(f"TerminateJobObject failed: {_last_error()}")
     kernel32.CloseHandle(job)
 
 
@@ -202,7 +214,7 @@ def close_windows_job(job: Optional[int], warnings: list[str]) -> None:
     kernel32 = _kernel32()
     kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
     if not kernel32.CloseHandle(job):
-        warnings.append(f"CloseHandle(job) failed: {ctypes.get_last_error()}")
+        warnings.append(f"CloseHandle(job) failed: {_last_error()}")
 
 
 def kill_process_group(pid: int, *, sig: int = 9) -> None:

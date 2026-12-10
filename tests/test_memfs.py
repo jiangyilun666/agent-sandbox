@@ -20,6 +20,7 @@ def test_vfs_backwards_compatible_aliases() -> None:
 
 
 def make_fs(**kwargs) -> MemoryFileSystem:
+    kwargs.setdefault("allowed_os_open_paths", ["/workspace"])
     return MemoryFileSystem(SandboxPolicy(**kwargs))
 
 
@@ -40,9 +41,11 @@ def test_policy_defaults_and_overrides() -> None:
     assert policy.allowed_read_paths == ["/workspace", "/tmp"]
     assert policy.allowed_write_paths == ["/workspace", "/tmp"]
     assert policy.allowed_imports == []
+    assert policy.allowed_os_open_paths == []
     assert policy.allow_network is False
     assert policy.allow_shell is False
     assert policy.memory_limit_mb == 256
+    assert policy.summary()["allowed_os_open_paths"] == []
 
     custom = SandboxPolicy(
         allowed_read_paths=["/x"],
@@ -61,6 +64,12 @@ def test_policy_defaults_and_overrides() -> None:
         SandboxPolicy(memory_limit_mb=0)
     with pytest.raises(TypeError):
         SandboxPolicy(initial_files={"/x": 42})  # type: ignore[dict-item]
+
+
+def test_allow_degraded_default_is_deny_without_env(monkeypatch) -> None:
+    monkeypatch.delenv("AGENT_SANDBOX_ALLOW_DEGRADED", raising=False)
+    assert SandboxPolicy().allow_degraded is False
+    assert SandboxPolicy(allow_degraded=True).allow_degraded is True
 
 
 def test_policy_normalisation_branches() -> None:
@@ -228,6 +237,12 @@ def test_metadata_and_unsupported_ops() -> None:
         fs.link(target, "/workspace/link")
 
 
+def test_os_open_requires_explicit_path_allowlist() -> None:
+    fs = MemoryFileSystem(SandboxPolicy())
+    with pytest.raises(SandboxViolationError, match="allowed_os_open_paths"):
+        fs.os_open("/workspace/x", os.O_RDONLY)
+
+
 def test_virtual_fd_operations() -> None:
     fs = make_fs()
     fd = fs.os_open("/workspace/fd.txt", os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
@@ -366,7 +381,13 @@ def test_virtual_dir_entry_and_not_a_directory() -> None:
 
 
 def test_os_open_flag_variants() -> None:
-    fs = MemoryFileSystem(SandboxPolicy(allowed_read_paths=["/"], allowed_write_paths=["/"]))
+    fs = MemoryFileSystem(
+        SandboxPolicy(
+            allowed_read_paths=["/"],
+            allowed_write_paths=["/"],
+            allowed_os_open_paths=["/workspace"],
+        )
+    )
     fd = fs.os_open("/workspace/a", os.O_WRONLY | os.O_CREAT)
     fs.write_fd(fd, b"a")
     fs.close_fd(fd)
@@ -437,7 +458,13 @@ def test_installed_path_open(tmp_path: Path) -> None:
 
 
 def test_memoryfile_extras_and_real_fds(tmp_path: Path) -> None:
-    fs = MemoryFileSystem(SandboxPolicy(allowed_read_paths=["/"], allowed_write_paths=["/"]))
+    fs = MemoryFileSystem(
+        SandboxPolicy(
+            allowed_read_paths=["/"],
+            allowed_write_paths=["/"],
+            allowed_os_open_paths=["/workspace"],
+        )
+    )
     assert fs.cwd == "/"
     fs.open("/workspace/a.txt", "w").write("abc")
     read_only = fs.open("/workspace/a.txt", "r")

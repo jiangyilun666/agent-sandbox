@@ -1,4 +1,4 @@
-"""V4 command line interface."""
+"""V5 command line interface (logical sandbox + attestation)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any, List, Optional, Sequence
 
+from .attestation import generate_attestation
 from .bytecode import BytecodeViolation, scan_code
 from .interceptor import StaticViolation, check_code
 from .policy import SandboxPolicy
@@ -47,10 +48,14 @@ def _policy_from_args(args: argparse.Namespace) -> SandboxPolicy:
         "allow_shell": args.allow_shell,
         "allowed_imports": args.allow_import or [],
     }
+    if args.allow_degraded:
+        kwargs["allow_degraded"] = True
     if args.allow_read is not None:
         kwargs["allowed_read_paths"] = args.allow_read
     if args.allow_write is not None:
         kwargs["allowed_write_paths"] = args.allow_write
+    if args.allow_os_open is not None:
+        kwargs["allowed_os_open_paths"] = args.allow_os_open
     if args.memory_mb is not None:
         kwargs["memory_limit_mb"] = args.memory_mb
     if args.cpu_seconds is not None:
@@ -183,28 +188,54 @@ def _cmd_check(args: argparse.Namespace) -> int:
     return exit_code
 
 
+def _add_policy_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("script")
+    parser.add_argument("--allow-read", action="append", metavar="VPATH")
+    parser.add_argument("--allow-write", action="append", metavar="VPATH")
+    parser.add_argument(
+        "--allow-os-open",
+        action="append",
+        metavar="VPATH",
+        help="explicit allowlist for low-level os.open; empty denies all",
+    )
+    parser.add_argument("--allow-import", action="append", metavar="MODULE", default=[])
+    parser.add_argument("--allow-net", action="store_true")
+    parser.add_argument(
+        "--allow-shell",
+        action="store_true",
+        help="legacy flag; V5 makes no shell-isolation guarantee",
+    )
+    parser.add_argument(
+        "--allow-degraded",
+        action="store_true",
+        help="explicitly authorize logical-only execution when Linux namespaces are unavailable",
+    )
+    parser.add_argument("--memory-mb", type=int)
+    parser.add_argument("--cpu-seconds", type=int)
+    parser.add_argument("--timeout", type=float)
+    parser.add_argument("--max-fds", type=int)
+
+
+def _cmd_attest(args: argparse.Namespace) -> int:
+    payload = generate_attestation(Path(args.script), _policy_from_args(args))
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+    return 0 if payload.get("verdict") == "allow" else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agent-sandbox",
-        description="V4 agent execution sandbox: namespaces, seccomp, memory VFS.",
+        description=(
+            "V5 Agent Logical Sandbox & Policy Attestation Engine. Not a kernel isolation boundary."
+        ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    run_parser = sub.add_parser("run", help="run a Python program in the V4 sandbox")
-    run_parser.add_argument("script")
-    run_parser.add_argument("--allow-read", action="append", metavar="VPATH")
-    run_parser.add_argument("--allow-write", action="append", metavar="VPATH")
-    run_parser.add_argument("--allow-import", action="append", metavar="MODULE", default=[])
-    run_parser.add_argument("--allow-net", action="store_true")
-    run_parser.add_argument(
-        "--allow-shell",
-        action="store_true",
-        help="legacy flag; V4 always denies shell/process creation",
+    run_parser = sub.add_parser(
+        "run",
+        help="run a Python program under the V5 logical policy",
     )
-    run_parser.add_argument("--memory-mb", type=int)
-    run_parser.add_argument("--cpu-seconds", type=int)
-    run_parser.add_argument("--timeout", type=float)
-    run_parser.add_argument("--max-fds", type=int)
+    _add_policy_args(run_parser)
     run_parser.add_argument("--json", action="store_true", dest="json")
     run_parser.set_defaults(handler=_cmd_run)
 
@@ -213,6 +244,13 @@ def build_parser() -> argparse.ArgumentParser:
     check_parser.add_argument("--allow-import", action="append", metavar="MODULE", default=[])
     check_parser.add_argument("--json", action="store_true", dest="json")
     check_parser.set_defaults(handler=_cmd_check)
+
+    attest_parser = sub.add_parser(
+        "attest",
+        help="run the logical sandbox and emit a standard JSON attestation receipt",
+    )
+    _add_policy_args(attest_parser)
+    attest_parser.set_defaults(handler=_cmd_attest)
     return parser
 
 

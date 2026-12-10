@@ -1,4 +1,4 @@
-"""Parent-side process orchestration for V4."""
+"""Parent-side process orchestration for the V5 logical sandbox."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .credentials import CredentialVault
 from .limits import (
     backend_label,
     close_windows_job,
@@ -105,6 +106,9 @@ def _make_result(
         exit_code=int(raw.get("exit_code", 1)),
         backend=str(raw.get("backend", backend_label())),
         warnings=list(dict.fromkeys(warnings)),
+        degraded=bool(raw.get("degraded", False)),
+        audit_events=[str(item) for item in raw.get("audit_events", [])],
+        credentials_masked=int(raw.get("credentials_masked", 0)),
     )
 
 
@@ -161,7 +165,7 @@ def _run_multiprocessing(
                     stdout="",
                     stderr=(
                         "Sandbox worker terminated before returning a result; "
-                        "a memory/CPU limit or seccomp kill may have fired"
+                        "a memory/CPU limit or worker timeout may have fired"
                     ),
                     policy_violations=["resource: worker terminated"],
                     exit_code=1,
@@ -192,6 +196,7 @@ def _run_subprocess(
 
     payload = pickle.dumps({"code": source, "filename": filename, "policy": policy})
     env = os.environ.copy()
+    CredentialVault.from_environment(env).scrub_environment(env)
     src = str(Path(__file__).resolve().parents[1])
     env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     command = [sys.executable, "-m", "agent_sandbox._stdio_worker"]

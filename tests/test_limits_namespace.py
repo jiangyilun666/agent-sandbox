@@ -7,15 +7,6 @@ import sys
 import pytest
 
 from agent_sandbox import SandboxPolicy
-from agent_sandbox.kernel import (
-    SECCOMP_MODE_FILTER,
-    blocked_syscall_names,
-    blocked_syscall_numbers,
-    build_filter,
-    install_seccomp,
-    os_error,
-    unshare_namespaces,
-)
 from agent_sandbox.limits import (
     apply_rlimits,
     backend_label,
@@ -26,6 +17,13 @@ from agent_sandbox.limits import (
     set_process_group,
     terminate_windows_job,
 )
+from agent_sandbox.namespace import (
+    CLONE_NEWIPC,
+    CLONE_NEWNET,
+    CLONE_NEWNS,
+    CLONE_NEWUTS,
+    unshare_namespaces,
+)
 
 _IS_WINDOWS = os.name == "nt"
 
@@ -33,8 +31,8 @@ _IS_WINDOWS = os.name == "nt"
 def test_backend_label_and_warning() -> None:
     label = backend_label()
     if _IS_WINDOWS:
-        assert "multiprocessing" in label
-        assert "weaker" in fallback_warning()
+        assert "logical" in label
+        assert "not a kernel isolation boundary" in fallback_warning()
     else:
         assert "linux" in label or "multiprocessing" in label
 
@@ -79,97 +77,75 @@ def test_kill_process_group_on_windows() -> None:
             kill_process_group(999_999_999)
 
 
-def test_seccomp_filter_construction() -> None:
-    numbers = blocked_syscall_numbers(allow_network=False, arch="x86_64")
-    assert 59 in numbers  # execve
-    assert 56 in numbers  # clone
-    assert 41 in numbers  # socket
-    program = build_filter(numbers)
-    assert program[0][0] == 0x20
-    assert program[-1] == (0x06, 0, 0, 0x7FFF0000)
-    assert any(bpf[3] == numbers[0] for bpf in program[1:-1])
+def test_namespace_flag_constants() -> None:
+    assert CLONE_NEWNS == 0x00020000
+    assert CLONE_NEWIPC == 0x08000000
+    assert CLONE_NEWUTS == 0x04000000
+    assert CLONE_NEWNET == 0x40000000
 
 
-def test_network_block_toggle() -> None:
-    denied = blocked_syscall_names(allow_network=False)
-    allowed = blocked_syscall_names(allow_network=True)
-    assert "socket" in denied
-    assert "socket" not in allowed
-    assert "execve" in allowed
-    assert SECCOMP_MODE_FILTER == 2
-
-
-def test_arch_numbers_and_unknown_arch() -> None:
-    arm = blocked_syscall_numbers(allow_network=False, arch="aarch64")
-    assert 221 in arm  # execve
-    assert 198 in arm  # socket
-    assert blocked_syscall_numbers(allow_network=False, arch="mips") == []
-
-
-def test_os_error_format() -> None:
-    assert "EPERM" in os_error(1)
-
-
-def test_non_linux_kernels_are_noops() -> None:
+def test_non_linux_namespace_is_noop() -> None:
     if not _IS_WINDOWS:
         pytest.skip("verified on Windows fallback")
     warnings: list[str] = []
     assert unshare_namespaces(allow_network=False, warnings=warnings) is False
-    assert install_seccomp(allow_network=False, warnings=warnings) is False
     assert warnings == []
 
 
 def test_linux_unshare_success_and_failure(monkeypatch) -> None:
-    import agent_sandbox.kernel as kernel
+    import agent_sandbox.namespace as namespace
 
     class FakeLibc:
         def __init__(self, result: int) -> None:
             self.unshare = lambda flags: result
 
-    monkeypatch.setattr(kernel.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(kernel, "_libc", lambda: FakeLibc(0))
+    monkeypatch.setattr(namespace.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(namespace, "_libc", lambda: FakeLibc(0))
     warnings: list[str] = []
     assert unshare_namespaces(allow_network=False, warnings=warnings) is True
     assert warnings == []
 
-    monkeypatch.setattr(kernel, "_libc", lambda: FakeLibc(-1))
+    monkeypatch.setattr(namespace, "_libc", lambda: FakeLibc(-1))
     warnings = []
     assert unshare_namespaces(allow_network=False, warnings=warnings) is False
     assert warnings
 
 
-def test_linux_seccomp_success_and_failure(monkeypatch) -> None:
-    import agent_sandbox.kernel as kernel
+def test_unshare_allows_network_branch(monkeypatch) -> None:
+    import agent_sandbox.namespace as namespace
 
     class FakeLibc:
-        def __init__(self, results: list[int]) -> None:
-            values = iter(results)
-            self.prctl = lambda *args: next(values)
+        def __init__(self) -> None:
+            self.flags = None
+            self.unshare = lambda flags: setattr(self, "flags", flags) or 0
 
-    monkeypatch.setattr(kernel.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(kernel, "_libc", lambda: FakeLibc([0, 0]))
+    fake = FakeLibc()
+    monkeypatch.setattr(namespace.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(namespace, "_libc", lambda: fake)
     warnings: list[str] = []
-    assert install_seccomp(allow_network=False, warnings=warnings) is True
-    assert warnings == []
-
-    monkeypatch.setattr(kernel, "_libc", lambda: FakeLibc([-1, 0]))
-    warnings = []
-    assert install_seccomp(allow_network=False, warnings=warnings) is False
-
-    monkeypatch.setattr(kernel, "_libc", lambda: FakeLibc([0, -1]))
-    warnings = []
-    assert install_seccomp(allow_network=False, warnings=warnings) is False
-    assert len(warnings) == 1
+    assert unshare_namespaces(allow_network=True, warnings=warnings) is True
+    assert fake.flags is not None
+    assert not fake.flags & CLONE_NEWNET
 
 
-def test_linux_unsupported_arch(monkeypatch) -> None:
-    import agent_sandbox.kernel as kernel
+def test_libc_load_and_true_failure(monkeypatch) -> None:
+    import agent_sandbox.namespace as namespace
 
-    monkeypatch.setattr(kernel.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(kernel, "_architecture", lambda: "mips")
+    class FakeLibc:
+        def __init__(self) -> None:
+            self.unshare = lambda flags: 0
+
+    monkeypatch.setattr(namespace, "_libc", lambda: FakeLibc())
+    assert namespace._libc() is not None
+    monkeypatch.setattr(namespace.platform, "system", lambda: "Linux")
     warnings: list[str] = []
-    assert install_seccomp(allow_network=False, warnings=warnings) is False
-    assert "unsupported architecture" in warnings[0]
+    assert unshare_namespaces(allow_network=False, warnings=warnings) is True
+
+
+def test_last_error_is_cross_platform() -> None:
+    from agent_sandbox.limits import _last_error
+
+    assert isinstance(_last_error(), int)
 
 
 def test_rlimit_application_with_fake_resource(monkeypatch) -> None:
@@ -362,41 +338,6 @@ def test_create_windows_job_nonwindows(monkeypatch) -> None:
     assert limits.create_windows_job(1, SandboxPolicy(), warnings) is None
 
 
-def test_architecture_detection(monkeypatch) -> None:
-    import agent_sandbox.kernel as kernel
-
-    monkeypatch.setattr(kernel.platform, "machine", lambda: "arm64")
-    assert kernel._architecture() == "aarch64"
-    monkeypatch.setattr(kernel.platform, "machine", lambda: "x86_64")
-    assert kernel._architecture() == "x86_64"
-    monkeypatch.setattr(kernel.platform, "machine", lambda: "mips")
-    assert kernel._architecture() == "mips"
-
-
-def test_libc_loads(monkeypatch) -> None:
-    import agent_sandbox.kernel as kernel
-
-    class FakeCDLL:
-        def __init__(self, *args, **kwargs) -> None:
-            pass
-
-    monkeypatch.setattr(kernel.ctypes, "CDLL", FakeCDLL)
-    assert kernel._libc() is not None
-
-
-def test_unshare_allows_network_branch(monkeypatch) -> None:
-    import agent_sandbox.kernel as kernel
-
-    class FakeLibc:
-        def __init__(self) -> None:
-            self.unshare = lambda flags: 0
-
-    monkeypatch.setattr(kernel.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(kernel, "_libc", lambda: FakeLibc())
-    warnings: list[str] = []
-    assert unshare_namespaces(allow_network=True, warnings=warnings) is True
-
-
 def test_windows_job_limits_child() -> None:
     if not _IS_WINDOWS:
         pytest.skip("Windows Job Object test")
@@ -416,3 +357,58 @@ def test_windows_job_limits_child() -> None:
         process.wait(timeout=5)
     close_windows_job(None, warnings)
     terminate_windows_job(None, warnings)
+
+
+def test_namespace_libc_errors_and_os_error(monkeypatch) -> None:
+    import agent_sandbox.namespace as namespace
+
+    class FakeCDLL:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+    monkeypatch.setattr(namespace.ctypes, "CDLL", FakeCDLL)
+    assert namespace._libc() is not None
+    assert "errno" in namespace._os_error(10**100)
+
+    def fail_libc() -> object:
+        raise OSError("no libc")
+
+    monkeypatch.setattr(namespace.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(namespace, "_libc", fail_libc)
+    warnings: list[str] = []
+    assert unshare_namespaces(allow_network=False, warnings=warnings) is False
+    assert warnings
+
+
+def test_last_error_fallback(monkeypatch) -> None:
+    import agent_sandbox.limits as limits
+
+    monkeypatch.setattr(limits.ctypes, "get_errno", lambda: 42)
+    assert limits._last_error() == 42
+    monkeypatch.delattr(limits.ctypes, "get_errno", raising=False)
+    assert limits._last_error() == 0
+
+
+def test_getsid_already_leader_and_failure(monkeypatch) -> None:
+    import agent_sandbox.limits as limits
+
+    monkeypatch.setattr(limits, "_IS_WINDOWS", False)
+    monkeypatch.setattr(os, "setsid", lambda: None, raising=False)
+    monkeypatch.setattr(os, "getpid", lambda: 42)
+    monkeypatch.setattr(os, "getsid", lambda pid: 42, raising=False)
+    warnings: list[str] = []
+    assert limits.set_process_group(warnings) is True
+
+    def broken_getsid(pid: int) -> int:
+        raise OSError("no")
+
+    monkeypatch.setattr(os, "getsid", broken_getsid)
+    monkeypatch.setattr(os, "setsid", lambda: None, raising=False)
+    assert limits.set_process_group(warnings) is True
+
+
+def test_fake_seccomp_module_is_gone() -> None:
+    import importlib
+
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("agent_sandbox.kernel")

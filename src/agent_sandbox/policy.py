@@ -1,4 +1,4 @@
-"""Capability, import and resource policy for the V4 sandbox."""
+"""Capability, import and resource policy for the V5 logical sandbox."""
 
 from __future__ import annotations
 
@@ -9,6 +9,19 @@ from typing import Iterable, Mapping, Optional, Union
 
 PathLike = Union[str, bytes, "os.PathLike[str]", "os.PathLike[bytes]"]
 DEFAULT_VIRTUAL_PATHS = ("/workspace", "/tmp")
+HOST_SYSCALL_DENYLIST = frozenset({"openat", "openat2"})
+DEGRADED_ENV = "AGENT_SANDBOX_ALLOW_DEGRADED"
+
+
+def _degraded_default() -> bool:
+    """Explicit environment authorization for logical-only execution.
+
+    The default is deny.  Setting ``AGENT_SANDBOX_ALLOW_DEGRADED=1`` is an
+    intentional operator action; the CLI's ``--allow-degraded`` flag is the
+    preferred per-execution form.
+    """
+
+    return os.environ.get(DEGRADED_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def normalise_virtual_path(path: PathLike, cwd: str = "/") -> str:
@@ -87,15 +100,27 @@ class SandboxPolicy:
     File paths are paths in the in-memory VFS, not host paths.  By default an
     agent gets a writable ``/workspace`` and ``/tmp``; nothing outside those
     virtual trees is reachable.  Imports are disabled by default.
+
+    V5 is a logical sandbox, not a kernel isolation boundary.  ``allow_degraded``
+    is the explicit authorization required when the optional Linux namespace
+    mitigation is unavailable.  Without it the worker fails closed with
+    ``SandboxDegradedError``.
     """
 
     allowed_read_paths: list[str] = field(default_factory=lambda: list(DEFAULT_VIRTUAL_PATHS))
     allowed_write_paths: list[str] = field(default_factory=lambda: list(DEFAULT_VIRTUAL_PATHS))
+    # Explicit allowlist for the low-level, memfs-wrapped ``os.open`` API.
+    # Empty means os.open is denied for every path.
+    allowed_os_open_paths: list[str] = field(default_factory=list)
     allow_network: bool = False
-    # Kept for source compatibility.  V4 seccomp/audit always denies shell and
-    # process creation; the worker emits a warning when this is set.
+    # Kept for source compatibility.  V5 never treats this as a kernel guarantee;
+    # dangerous imports remain denied by default.
     allow_shell: bool = False
     allowed_imports: list[str] = field(default_factory=list)
+    # Required before the worker may continue on a non-Linux host or when the
+    # optional namespace mitigation fails.  Default deny; an operator may set
+    # AGENT_SANDBOX_ALLOW_DEGRADED=1 or use the CLI flag.
+    allow_degraded: bool = field(default_factory=_degraded_default)
     memory_limit_mb: int = 256
     cpu_time_seconds: int = 5
     max_file_descriptors: int = 64
@@ -106,12 +131,16 @@ class SandboxPolicy:
     def __post_init__(self) -> None:
         self.allowed_read_paths = _normalise_paths(self.allowed_read_paths, "allowed_read_paths")
         self.allowed_write_paths = _normalise_paths(self.allowed_write_paths, "allowed_write_paths")
+        self.allowed_os_open_paths = _normalise_paths(
+            self.allowed_os_open_paths, "allowed_os_open_paths"
+        )
         self.allowed_imports = _normalise_imports(self.allowed_imports)
         self.initial_files = _normalise_files(
             self.initial_files  # type: ignore[arg-type]
         )
         self.allow_network = bool(self.allow_network)
         self.allow_shell = bool(self.allow_shell)
+        self.allow_degraded = bool(self.allow_degraded)
         for name in (
             "memory_limit_mb",
             "cpu_time_seconds",
@@ -124,9 +153,30 @@ class SandboxPolicy:
         if not isinstance(self.timeout_seconds, (int, float)) or self.timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
 
+    def summary(self) -> dict[str, object]:
+        """Non-secret, JSON-serialisable policy snapshot for attestations."""
+
+        return {
+            "allowed_read_paths": list(self.allowed_read_paths),
+            "allowed_write_paths": list(self.allowed_write_paths),
+            "allowed_os_open_paths": list(self.allowed_os_open_paths),
+            "allow_network": self.allow_network,
+            "allow_shell": self.allow_shell,
+            "allow_degraded": self.allow_degraded,
+            "allowed_imports": list(self.allowed_imports),
+            "memory_limit_mb": self.memory_limit_mb,
+            "cpu_time_seconds": self.cpu_time_seconds,
+            "max_file_descriptors": self.max_file_descriptors,
+            "timeout_seconds": self.timeout_seconds,
+            "max_output_bytes": self.max_output_bytes,
+            "initial_file_count": len(self.initial_files),
+        }
+
 
 __all__ = [
     "DEFAULT_VIRTUAL_PATHS",
+    "DEGRADED_ENV",
+    "HOST_SYSCALL_DENYLIST",
     "PathLike",
     "SandboxPolicy",
     "normalise_virtual_path",

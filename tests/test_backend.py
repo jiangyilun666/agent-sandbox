@@ -48,6 +48,9 @@ def test_make_result() -> None:
             "exit_code": 0,
             "backend": "test",
             "warnings": ["w", "w"],
+            "degraded": True,
+            "audit_events": ["os.system"],
+            "credentials_masked": 2,
         },
         warnings,
     )
@@ -59,6 +62,9 @@ def test_make_result() -> None:
         "exit_code": 0,
         "backend": "test",
         "warnings": ["w"],
+        "degraded": True,
+        "audit_events": ["os.system"],
+        "credentials_masked": 2,
     }
 
 

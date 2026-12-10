@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-sandbox"
-version = "4.0.0"
-description = "Kernel-assisted, memory-only Python execution sandbox for AI agents"
+version = "5.0.0"
+description = "Logical policy enforcement and attestation engine for AI agent code"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"
 dependencies = []
-keywords = ["agent", "sandbox", "seccomp", "namespaces", "zero-trust"]
+keywords = ["agent", "sandbox", "policy", "attestation", "ast", "vfs"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",

@@ -1,4 +1,4 @@
-OUTPUT = "/workspace/v4_demo_output.txt"
+OUTPUT = "/workspace/v5_demo_output.txt"
 
 with open(OUTPUT, "w", encoding="utf-8") as handle:
     handle.write("this file exists only in the sandbox memory VFS\n")
