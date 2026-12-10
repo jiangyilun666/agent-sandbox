@@ -74,6 +74,35 @@ The useful product is:
 - **No shell guarantee.** The old `allow_shell` flag is retained for source
   compatibility and emits a warning. It is not a security boundary.
 
+## Consuming an agent-supply policy hint
+
+`agent_sandbox.load_policy_from_hint()` accepts the `sandbox_policy_hint` object
+emitted by `agent-supply` (JSON text, bytes, or a mapping) and narrows a
+`SandboxPolicy`:
+
+```python
+from agent_sandbox import SandboxPolicy, load_policy_from_hint
+
+policy = load_policy_from_hint(
+    hint_json,
+    base_policy=SandboxPolicy(allowed_imports=["json"], allow_degraded=True),
+    initial_files={"/workspace/config.json": b"{}"},
+)
+```
+
+Mapping rules:
+
+- `filesystem.read_only` / `filesystem.write` become `allowed_read_paths` /
+  `allowed_write_paths`; relative paths are rooted at `/workspace`, and glob
+  patterns are reduced to their non-glob parent because the VFS performs prefix
+  checks, not glob matching.
+- `network.enabled` and `shell.enabled` set the corresponding policy flags.
+- A capability in `denied_capabilities` clears the matching paths or forces the
+  network/shell flag off. Denials always win over an `enabled: true` hint.
+- The hint never adds import permissions; pass a `base_policy` for imports and
+  resource limits. Unknown fields, capabilities, duplicate JSON keys, and invalid
+  paths fail closed with `ValueError`.
+
 ## Architecture
 
 ```text

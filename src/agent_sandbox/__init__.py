@@ -19,6 +19,7 @@ from .errors import (
     SandboxLimitError,
     SandboxViolationError,
 )
+from .hint import load_policy_from_hint
 from .interceptor import (
     DANGEROUS_ATTRIBUTES,
     DANGEROUS_BUILTINS,
@@ -62,6 +63,7 @@ __all__ = [
     "check_source",
     "did_key",
     "generate_attestation",
+    "load_policy_from_hint",
     "public_key_from_seed",
     "run",
     "run_isolated",
