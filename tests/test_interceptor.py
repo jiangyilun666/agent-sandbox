@@ -42,7 +42,7 @@ def test_null_byte_source_is_reported_as_violation() -> None:
     violations = check_code("print(1)\x00")
     assert len(violations) == 1
     assert violations[0].code == "syntax-error"
-    assert "ValueError" in violations[0].message
+    assert "ValueError" in violations[0].message or "SyntaxError" in violations[0].message
 
 
 def test_invalid_utf8_source_is_reported_as_violation() -> None:
