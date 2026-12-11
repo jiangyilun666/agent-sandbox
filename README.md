@@ -256,8 +256,8 @@ Local Windows 10 run (logical-only mode is explicitly authorized by the test
 conftest; production default remains deny):
 
 ```text
-286 passed
-coverage: 97.54% branch coverage (fail-under 95)
+364 passed (3 environment-dependent skips)
+coverage: 95.74% branch coverage (fail-under 95)
 ruff: All checks passed
 ruff format: 37 files already formatted
 mypy: Success: no issues found in 19 source files
