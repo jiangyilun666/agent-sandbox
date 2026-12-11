@@ -252,15 +252,17 @@ modules; never use it to grant untrusted code arbitrary stdlib access.
 
 ## Verification
 
-Local Windows 10 run (logical-only mode is explicitly authorized by the test
-conftest; production default remains deny):
+Cross-platform test suite (Linux/Windows). The logical-only mode exercised by
+the runnable tests is explicitly authorized by the test conftest; the production
+default remains deny.
 
 ```text
-364 passed (3 environment-dependent skips)
-coverage: 95.74% branch coverage (fail-under 95)
+Linux    (reference): 364 passed, 3 skipped (environment-dependent)
+Windows  (local):     367 passed
+coverage: 95.74% branch coverage (Linux), 97.15% (Windows), fail-under 95
 ruff: All checks passed
-ruff format: 37 files already formatted
-mypy: Success: no issues found in 19 source files
+ruff format: 41 files already formatted
+mypy: Success: no issues found in 21 source files
 ```
 
 ## Licensing and CI
