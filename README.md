@@ -257,13 +257,16 @@ the runnable tests is explicitly authorized by the test conftest; the production
 default remains deny.
 
 ```text
-Linux    (reference): 364 passed, 3 skipped (environment-dependent)
-Windows  (local):     367 passed
-coverage: 95.74% branch coverage (Linux), 97.15% (Windows), fail-under 95
+Windows (local, this commit): 368 passed
+coverage: 97.09% branch coverage (fail-under 95)
 ruff: All checks passed
 ruff format: 41 files already formatted
 mypy: Success: no issues found in 21 source files
 ```
+
+Linux runs the same suite in the CI matrix (`ubuntu-latest`); the Actions tab
+has the latest counts (the Linux environment skips 3 tests that need host
+features unavailable there).
 
 ## Licensing and CI
 
