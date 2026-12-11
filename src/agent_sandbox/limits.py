@@ -138,6 +138,27 @@ def _kernel32() -> Any:
     return ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
 
 
+def _windows_active_process_limit(executable: str, base_executable: Optional[str]) -> int:
+    """Return the job slot count the worker tree needs.
+
+    A venv ``python.exe`` on Windows is a launcher that starts the real
+    interpreter as a child. With an active-process limit of 1 that child
+    cannot be created ("Unable to create process using ..."), so a venv gets
+    one extra slot. Outside a venv the worker is the real interpreter and one
+    slot is enough.
+    """
+
+    if not base_executable:
+        return 1
+    try:
+        in_venv = os.path.normcase(os.path.abspath(executable)) != os.path.normcase(
+            os.path.abspath(base_executable)
+        )
+    except OSError:
+        return 1
+    return 2 if in_venv else 1
+
+
 def create_windows_job(
     pid: int,
     policy: SandboxPolicy,
@@ -175,7 +196,11 @@ def create_windows_job(
         | 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         | 0x00000008  # JOB_OBJECT_LIMIT_ACTIVE_PROCESS
     )
-    info.BasicLimitInformation.ActiveProcessLimit = 1
+    # A venv ``python.exe`` on Windows is a launcher that starts the real
+    # interpreter as a child process, which needs one extra job slot.
+    info.BasicLimitInformation.ActiveProcessLimit = _windows_active_process_limit(
+        sys.executable, getattr(sys, "_base_executable", None)
+    )
     info.ProcessMemoryLimit = policy.memory_limit_mb * 1024 * 1024
     if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
         warnings.append(f"SetInformationJobObject failed: {_last_error()}")

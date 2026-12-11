@@ -330,6 +330,16 @@ def test_windows_job_failure_branches(monkeypatch) -> None:
     assert any("CloseHandle" in item for item in warnings)
 
 
+def test_windows_active_process_limit_for_venv_launcher() -> None:
+    import agent_sandbox.limits as limits
+
+    assert limits._windows_active_process_limit("C:/py/python.exe", None) == 1
+    assert (
+        limits._windows_active_process_limit("C:/venv/Scripts/python.exe", "C:/py/python.exe") == 2
+    )
+    assert limits._windows_active_process_limit("C:/py/python.exe", "C:/py/python.exe") == 1
+
+
 def test_create_windows_job_nonwindows(monkeypatch) -> None:
     import agent_sandbox.limits as limits
 
