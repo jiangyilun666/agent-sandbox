@@ -34,7 +34,7 @@ from .policy import HOST_SYSCALL_DENYLIST, SandboxPolicy
 from .result import ExecutionResult
 from .runtime import SandboxExecutor, run
 
-__version__ = "5.0.1"
+__version__ = "1.0.0"
 
 __all__ = [
     "AuditGuard",

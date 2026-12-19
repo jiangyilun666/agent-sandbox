@@ -1,6 +1,8 @@
 # Agent Logical Sandbox & Policy Attestation Engine
 
-**V5.0.1 — policy enforcement and evidence production, not kernel isolation.**
+**中文说明：[README.zh-CN.md](README.zh-CN.md)**
+
+**V1 (1.0.0) — policy enforcement and evidence production, not kernel isolation.**
 
 > **This is NOT a VM, NOT gVisor, and NOT a kernel-level isolation boundary.**
 
@@ -19,22 +21,22 @@
 >
 > Pure Python cannot stop a malicious native extension that is already loaded
 > into the process, nor can it safely enforce a host syscall policy. There is
-> **no seccomp/BPF filter** in V5. A process with arbitrary native code can call
+> **no seccomp/BPF filter** in V1. A process with arbitrary native code can call
 > `openat(2)`, `execve(2)`, `fork(2)` or `connect(2)` directly and bypass every
 > Python-level control in this package.
 >
 > Use gVisor, Firecracker, a container with a hardened runtime, or a separate
-> machine when the code is genuinely hostile. V5 is the **policy and evidence
+> machine when the code is genuinely hostile. V1 is the **policy and evidence
 > layer** that wraps a logical execution with AST/bytecode checks, a memory
 > VFS, credential minimisation, quotas, fail-closed degradation and a standard
 > JSON attestation receipt.
 
-## Why V5 exists
+## Why V1 exists
 
-V4 attempted to build a kernel sandbox with hand-written seccomp-BPF and
-namespaces. A third-party review correctly found that this was the wrong
-positioning: it was neither a complete kernel boundary nor honest about its
-limits. V5 deliberately removes that claim instead of polishing it.
+A kernel sandbox with hand-written seccomp-BPF and namespaces is the wrong
+positioning for a pure-Python package: it can neither provide a complete kernel
+boundary nor be honest about that limit. V1 deliberately does not claim kernel
+isolation; it is positioned as a policy and evidence layer instead.
 
 The useful product is:
 
@@ -46,7 +48,7 @@ The useful product is:
 3. **Data minimisation** — credentials found in source or the environment are
    masked before the logical program runs.
 
-## What V5 enforces (Python-level)
+## What V1 enforces (Python-level)
 
 | Layer | What it actually does |
 | --- | --- |
@@ -60,10 +62,10 @@ The useful product is:
 | Resource limits | POSIX `RLIMIT_AS`/`CPU`/`NOFILE`/`CORE`/`FSIZE`; Windows Job Object; wall-clock timeout; process-group cleanup |
 | Audit hook | **Observation only** — records `ctypes.*`, imports, `os.system`, `os.fork`, `socket.__new__`, etc. for the receipt. It is not treated as a security boundary and is trivially bypassable by native code |
 
-## What V5 does not enforce
+## What V1 does not enforce
 
-- **No seccomp.** The hand-written BPF filter and `PR_SET_SECCOMP` path are gone.
-- **No kernel namespace guarantee.** V5 can *attempt* `unshare(2)` on Linux as
+- **No seccomp.** There is no hand-written BPF filter or `PR_SET_SECCOMP` path.
+- **No kernel namespace guarantee.** V1 can *attempt* `unshare(2)` on Linux as
   defence in depth. If that call fails, execution is blocked unless degraded
   mode was explicitly authorised. It is still not a VM.
 - **No host syscall interception.** `HOST_SYSCALL_DENYLIST = {"openat",
@@ -71,8 +73,8 @@ The useful product is:
   syscalls for arbitrary native code; the receipt states this explicitly.
 - **No protection from malicious native extensions.** Memory-corruption exploits,
   kernel bugs, already-open host fds and direct syscalls are out of scope.
-- **No shell guarantee.** The old `allow_shell` flag is retained for source
-  compatibility and emits a warning. It is not a security boundary.
+- **No shell guarantee.** `allow_shell` is retained for source compatibility
+  and emits a warning. It is not a security boundary.
 
 ## Consuming an agent-supply policy hint
 
@@ -150,7 +152,7 @@ result = SandboxExecutor().run(
 
 ## Fail-closed degradation
 
-V5 defaults to refusal. On Windows/macOS, or when Linux `unshare(2)` fails:
+V1 defaults to refusal. On Windows/macOS, or when Linux `unshare(2)` fails:
 
 ```text
 SandboxDegradedError: kernel-level isolation is unavailable on this platform
@@ -276,7 +278,7 @@ features unavailable there).
 
 ## Honest summary
 
-V5 is a **policy enforcement layer with evidence output**. It is useful for
+V1 is a **policy enforcement layer with evidence output**. It is useful for
 constraining well-behaved Python agents, catching dangerous source before it
 runs, preventing accidental host-file/credential exposure, and producing a
 machine-readable attestation. It is **not** a security boundary against
