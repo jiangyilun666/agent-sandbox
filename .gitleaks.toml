@@ -1,0 +1,11 @@
+# gitleaks config — reviewed test fixtures only.
+# tests/test_*.py use fake sk-proj / AKIA / ghp_ shaped literals to test credential
+# masking and redaction; README examples use `sk-proj-replace-me-...`.
+# Real secrets must never be added to allowlists.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic credential examples used to test masking/redaction"
+paths = ['''tests/test_credentials.py''', '''tests/test_runtime.py''', '''tests/test_envelope.py''']
+regexes = ['''sk-proj-replace-me-1234567890''', '''sk-proj-1234567890abcdef''', '''sk-ant-1234567890abcdef''', '''AKIAABCDEFGHIJKLMNOP''', '''ghp_1234567890abcdefghijklmnop''']
