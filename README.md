@@ -1,5 +1,8 @@
 # Agent Logical Sandbox & Policy Attestation Engine
 
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/jiangyilun666/agent-sandbox/badge)](https://scorecard.dev/viewer/?uri=github.com/jiangyilun666/agent-sandbox)
+
+
 **中文说明：[README.zh-CN.md](README.zh-CN.md)**
 
 **V1 (1.0.0) — policy enforcement and evidence production, not kernel isolation.**
