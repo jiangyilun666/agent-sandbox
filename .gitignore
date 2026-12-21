@@ -12,3 +12,7 @@ build/
 *.egg-info/
 .venv/
 examples/sandbox_demo_output.txt
+
+# security scan output / toolchain
+security/out/
+security/.tools/
